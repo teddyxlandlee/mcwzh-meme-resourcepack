@@ -4,3 +4,10 @@
 /workspace/
 
 .venv/
+
+# Framework run artifacts (see FRAMEWORK.md)
+/runs/
+/cache/
+/exports/
+*.local.json
+*.local.csv
