@@ -6,11 +6,17 @@ whenToUse: 用户提到 lang_update、更新语言文件、目标版本（如 26
 
 # lang-update：用对话驱动语言更新
 
-## 先读（按顺序，读一份就够用）
+## 先读
 
-1. `tools/lang_update/docs/QUICKSTART.md` —— 人类接口：三条命令、三队列、断点续跑、错误码、批量接受护栏。
-2. `tools/lang_update/docs/TLDR.md` —— 全局形态与必知事项。
-3. 需要契约细节时：`tools/lang_update/docs/FRAMEWORK.md` §3–4；校验规则：`VALIDATION.md`。
+`tools/lang_update/README.md` —— 面向使用者的完整指南：环境、三条命令、三队列、apply、模型配置、错误码。需要实现细节时读 `scripts/common.py` / `scripts/generate.py` 的 docstring。
+
+运行前确认依赖可用：
+
+```bash
+python3 -c "import requests; print(requests.__version__)"
+```
+
+缺依赖先 `python3 -m pip install -r tools/lang_update/requirements.txt`。
 
 ## 你能调用的动作
 

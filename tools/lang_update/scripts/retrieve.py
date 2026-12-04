@@ -77,7 +77,7 @@ def _neighbor(key: str, en_us: dict[str, str], zh_cn: dict[str, str], main: dict
 
 
 def _pick_mixed(candidates: list[dict[str, Any]], limit: int = 8) -> list[dict[str, Any]]:
-    """Prefer a mix of memified and kept evidence; docs/PROMPTS.md §3.2."""
+    """Prefer a mix of memified and kept evidence (deterministic ranking)."""
 
     seen: set[str] = set()
     unique: list[dict[str, Any]] = []

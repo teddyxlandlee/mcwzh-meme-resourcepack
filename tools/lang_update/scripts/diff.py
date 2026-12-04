@@ -5,7 +5,7 @@
 
 Reads the frozen vanilla caches and the current ``zh_meme.json``; never writes
 language data.  ``changed_zh`` is only claimed when a *pinned* base
-``zh_cn`` snapshot exists (see docs/FRAMEWORK.md §2.3).
+``zh_cn`` snapshot exists (see README.md, section 8).
 """
 
 from __future__ import annotations

@@ -4,7 +4,8 @@
     python scripts/validate.py runs/26.4-rc-1
     python scripts/validate.py runs/26.4-rc-1 --corpus   # audit current zh_meme
 
-Rules follow ``docs/VALIDATION.md``.  The baseline is the official ``zh_cn``
+Rules are implemented in this module; README.md explains the user-facing
+errors.  The baseline is the official ``zh_cn``
 value, **not** ``en_us``: official Chinese legitimately reorders placeholders.
 """
 

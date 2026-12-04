@@ -709,13 +709,15 @@ def cmd_list(args: argparse.Namespace) -> int:
             or (row.get("decision") or "pending") in {"pending", "rework"}
         )
     ]
+    total = len(selected)
     if args.limit:
         selected = selected[: args.limit]
     if args.json:
         print(json.dumps(selected, ensure_ascii=False, indent=2))
         return ExitCode.OK
     label = f"queue={args.queue}" if args.queue else "全部"
-    print(f"{run_dir.name}：{label} 共 {len(selected)} 条")
+    shown = f"（显示 {len(selected)} 条）" if args.limit else ""
+    print(f"{run_dir.name}：{label} 共 {total} 条{shown}")
     for row in selected:
         print()
         print(_format_row(row))

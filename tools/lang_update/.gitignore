@@ -1,7 +1,7 @@
-# Local read-only corpus snapshots (26.3 CSVs used by the docs)
+# Local read-only corpus snapshots (historical 26.3 CSVs)
 /data/
 
-# Local mutable state (legacy 26.3 caches; see docs/FRAMEWORK.md)
+# Local mutable state (legacy 26.3 caches)
 /state/
 
 # Generated corpus workspaces
@@ -10,7 +10,7 @@
 # Local virtualenv
 .venv/
 
-# Framework run artifacts (see docs/FRAMEWORK.md)
+# Framework run artifacts
 /runs/
 /cache/
 /exports/

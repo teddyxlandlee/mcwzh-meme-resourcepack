@@ -1,9 +1,8 @@
 """Shared core for the ``tools/lang_update`` pipeline.
 
 Everything in this module is deterministic and side-effect free except the
-explicit ``write_*`` helpers.  The contracts implemented here are the ones
-described in ``docs/FRAMEWORK.md`` (data layout, manifest, progress, review
-CSV) and ``docs/QUICKSTART.md`` (exit codes, three queues).
+explicit ``write_*`` helpers.  The user-facing workflow and data layout are
+documented in ``README.md`` next to this tool.
 
 Run every command from ``tools/lang_update``::
 
@@ -46,7 +45,6 @@ PROMPT_VERSION = "meme-v1.1"
 TOOL_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = TOOL_DIR.parent.parent
 SCRIPTS_DIR = TOOL_DIR / "scripts"
-DOCS_DIR = TOOL_DIR / "docs"
 DATA_DIR = TOOL_DIR / "data"
 STATE_DIR = TOOL_DIR / "state"
 WORKSPACE_DIR = TOOL_DIR / "workspace"
@@ -65,7 +63,7 @@ VERSION_MANIFEST_URL = (
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 )
 
-# Exit codes are part of the human interface (docs/QUICKSTART.md section 5).
+# Exit codes are part of the human interface (see README.md).
 class ExitCode:
     OK = 0
     ERROR = 1
@@ -156,7 +154,7 @@ FORMAT_FLAGS = frozenset(
 BULK_MIN_CONFIDENCE = 0.85
 BULK_MIN_EVIDENCE = 2
 
-# Price table (USD / 1M tokens) -- docs/MODEL_ROUTING.md section 6.
+# Approximate price table (USD / 1M tokens); actual billing may differ.
 MODEL_PRICES: dict[str, dict[str, float]] = {
     "deepseek-v4.1-flash": {"input": 0.30, "output": 1.20},
     "deepseek-v4.1-flash-offpeak": {"input": 0.15, "output": 0.60},
@@ -166,7 +164,7 @@ MODEL_PRICES: dict[str, dict[str, float]] = {
 }
 DEFAULT_MODEL = "deepseek-v4.1-flash"
 
-# Deterministic term rules from docs/VALIDATION.md section 3.8.
+# Deterministic term rules used by validate.py.
 # Form suffixes used to split ``block.minecraft.<material>_<form>`` keys.
 # Longest first so ``_pressure_plate`` wins over ``_plate``.  This list is
 # deliberately broader than BLOCK_TERM_RULES: even without a meme term, the
@@ -291,7 +289,7 @@ BLOCK_TERM_RULES: dict[str, str] = {
     "_planks": "木板",
 }
 
-# Allowlist from docs/VALIDATION.md section 6.  Keep this small and explicit.
+# Allowlist for intentional style deviations.  Keep this small and explicit.
 ALLOWLIST: dict[str, Any] = {
     "format_code": {"enchantment.level.2"},
     "placeholder_type": {"narration.suggestion", "narration.suggestion.tooltip"},
