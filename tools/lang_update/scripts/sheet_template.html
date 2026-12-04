@@ -1,0 +1,687 @@
+<!doctype html>
+<!-- 模板：review.py sheet 会把下方脚本里的数据占位符替换为内嵌 JSON；不要手改 runs/*/sheet.html。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>语言评审决策单</title>
+<style>
+:root {
+  --bg:#f6f7f9; --card:#ffffff; --text:#1c2024; --muted:#66707a; --line:#dfe3e8;
+  --accent:#2f6feb; --accent-soft:#e8f0fe; --warn:#b45309; --warn-soft:#fff4e5;
+  --danger:#b42318; --danger-soft:#fef3f2; --ok:#067647; --ok-soft:#ecfdf3;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg:#111417; --card:#181c20; --text:#e6e9ec; --muted:#9aa4ae; --line:#2a3036;
+    --accent:#7aa2ff; --accent-soft:#1d2a44; --warn:#f5b76a; --warn-soft:#3a2a12;
+    --danger:#ff938a; --danger-soft:#3d1b18; --ok:#7ee2a8; --ok-soft:#12301f;
+  }
+}
+* { box-sizing:border-box; }
+body {
+  margin:0; background:var(--bg); color:var(--text);
+  font:15px/1.55 system-ui,-apple-system,"Segoe UI","Noto Sans SC",sans-serif;
+}
+header.top {
+  position:sticky; top:0; z-index:5; background:var(--bg);
+  border-bottom:1px solid var(--line); padding:12px 20px;
+}
+.bar {
+  max-width:1100px; margin:0 auto; display:flex; flex-wrap:wrap;
+  gap:10px 16px; align-items:center; justify-content:space-between;
+}
+.bar.filters { margin-top:10px; justify-content:flex-start; }
+#title { font-size:16px; }
+#sub { margin-left: 8px; }
+#sub, .muted, .hint { color:var(--muted); font-size:13px; }
+.stats { display:flex; flex-wrap:wrap; gap:14px; font-size:13px; color:var(--muted); }
+.stats b { color:var(--text); font-variant-numeric:tabular-nums; }
+main { max-width:1100px; margin:0 auto; padding:12px 20px 240px; }
+.hint { margin:0 0 10px; }
+select, button, input[type=text], input[type=search] {
+  font:inherit; color:var(--text); background:var(--card);
+  border:1px solid var(--line); border-radius:8px; padding:6px 10px;
+}
+button { cursor:pointer; font-size:13px; }
+button:hover { border-color:var(--accent); }
+button.primary { background:var(--accent); border-color:transparent; color:#fff; font-weight:600; }
+button.primary:hover { filter:brightness(1.06); }
+button:disabled { opacity:.5; cursor:not-allowed; }
+input[type=search] { min-width:240px; }
+.row {
+  background:var(--card); border:1px solid var(--line); border-radius:10px;
+  padding:12px 14px; margin:10px 0;
+}
+.row.touched { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft); }
+.row.locked { opacity:.72; }
+.row-head { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+button.mini { padding:3px 9px; font-size:12px; }
+.help { margin:0 0 12px; font-size:13px; color:var(--muted); }
+.help summary { cursor:pointer; color:var(--accent); }
+.help ul { margin:6px 0 0; padding-left:20px; }
+.help li { margin:2px 0; }
+.seq { font:12px var(--mono); color:var(--muted); min-width:2.2em; }
+.fam {
+  font-size:12px; padding:1px 8px; border-radius:999px;
+  background:var(--bg); color:var(--muted); font-weight:600;
+}
+.key { font:12px/1.4 var(--mono); color:var(--muted); overflow-wrap:anywhere; }
+.badge { font-size:12px; padding:1px 8px; border-radius:999px; border:1px solid var(--line); }
+.badge.reason { background:var(--warn-soft); color:var(--warn); border-color:transparent; }
+.badge.locked { background:var(--danger-soft); color:var(--danger); border-color:transparent; }
+.badge.touched { display:none; background:var(--ok-soft); color:var(--ok); border-color:transparent; }
+.row.touched .badge.touched { display:inline-block; }
+.texts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:10px; }
+@media (max-width:760px) { .texts { grid-template-columns:1fr; } }
+.text { background:var(--bg); border-radius:8px; padding:8px 10px; min-height:52px; }
+.label { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); }
+.text p { margin:3px 0 0; overflow-wrap:anywhere; white-space:pre-wrap; }
+.text.cand p { color:var(--accent); font-weight:600; }
+.meta { display:flex; flex-wrap:wrap; gap:6px 10px; margin-top:8px; font-size:12px; color:var(--muted); }
+.finding { border-radius:6px; padding:1px 7px; background:var(--bg); }
+.finding.sev-ERROR { background:var(--danger-soft); color:var(--danger); }
+.finding.sev-WARN { background:var(--warn-soft); color:var(--warn); }
+.related { margin-top:10px; padding-top:8px; border-top:1px dashed var(--line); }
+.related summary { cursor:pointer; color:var(--accent); font-size:13px; }
+.related-list { display:grid; gap:6px; margin-top:8px; }
+.related-item {
+  display:grid; grid-template-columns:auto 1fr; gap:2px 8px;
+  font-size:12px; padding:6px 8px; background:var(--bg); border-radius:8px;
+}
+.related-item input { margin:2px 0 0; accent-color:var(--accent); }
+.related-key { font-family:var(--mono); overflow-wrap:anywhere; }
+.related-why { grid-column:2; color:var(--warn); }
+.related-text { grid-column:2; color:var(--muted); overflow-wrap:anywhere; }
+.rework-form { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; align-items:center; }
+.rework-form input { flex:1 1 180px; min-width:140px; font-size:13px; }
+.rework-form button { flex:0 0 auto; }
+.rework-note { flex-basis:100%; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+.controls {
+  display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center;
+  margin-top:10px; padding-top:10px; border-top:1px dashed var(--line);
+}
+.opt {
+  display:inline-flex; align-items:center; gap:4px; font-size:13px;
+  border:1px solid var(--line); border-radius:999px; padding:3px 10px; cursor:pointer;
+}
+.opt.sel { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); }
+.opt input { accent-color:var(--accent); margin:0; }
+.opt:has(input:disabled) { opacity:.45; cursor:not-allowed; }
+input.custom { display:none; flex:1 1 260px; min-width:200px; font-family:var(--mono); font-size:13px; }
+input.custom.active { display:inline-block; }
+input.notes { flex:1 1 100%; min-width:200px; font-size:13px; }
+.note { margin:8px 0 0; font-size:13px; color:var(--warn); }
+.empty { color:var(--muted); text-align:center; padding:48px 0; }
+footer.foot {
+  position:fixed; left:0; right:0; bottom:0; z-index:6;
+  background:var(--card); border-top:1px solid var(--line); padding:10px 20px;
+  box-shadow:0 -6px 18px rgba(0,0,0,.06);
+}
+.foot .inner {
+  max-width:1100px; margin:0 auto; display:flex; flex-wrap:wrap;
+  gap:10px; align-items:center; justify-content:space-between;
+}
+.bulk, .export { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.msg { font-size:13px; color:var(--warn); }
+.result { display:none; max-width:1100px; margin:10px auto 0; font-size:13px; }
+.result.show { display:block; }
+.cmdcopy { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:6px; }
+code.cmd {
+  font:12px/1.5 var(--mono); background:var(--bg); border:1px solid var(--line);
+  border-radius:8px; padding:6px 10px; overflow-wrap:anywhere; flex:1 1 460px;
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <div><strong id="title">语言评审决策单</strong> <span id="sub"></span></div>
+    <div class="stats">
+      <span>待决 <b id="stat-open">0</b></span>
+      <span>建议先看 <b id="stat-hint">0</b></span>
+      <span title="改过任意字段，或点过该行的「确认」">已确认 <b id="stat-touched">0</b></span>
+      <span title="还没动过、也没点过确认；导出时会提醒">未确认 <b id="stat-untouched">0</b></span>
+      <span>回炉 <b id="stat-locked">0</b></span>
+    </div>
+  </div>
+  <div class="bar filters">
+    <label class="muted" for="family">族</label>
+    <select id="family"><option value="">全部</option></select>
+    <input id="search" type="search" placeholder="搜索 key / 英文 / 中文">
+    <label class="muted"><input id="hide-touched" type="checkbox"> 隐藏已确认</label>
+    <span class="muted">显示 <b id="shown">0</b> 条</span>
+  </div>
+</header>
+<main>
+  <p class="hint">所有未决条目都在这里，按建议预选（有候选选候选，否则官方）。
+  「建议先看」的条目排在最前，但不影响你改任何一条。</p>
+  <details class="help">
+    <summary>怎么用（点开）</summary>
+    <ul>
+      <li><b>官方</b>：沿用官方 zh_cn（KEEP）。<b>候选</b>：用模型候选（MODIFY）。<b>自定义</b>：用你输入的译文覆盖。<b>拒绝</b>：不写入主文件，备注写进 feedback。</li>
+      <li><b>备注</b>：非拒绝写入 notes；拒绝写入 feedback，都是可选。</li>
+      <li><b>已确认</b>：改过任意选项/备注，或点过「确认」。没动过的行导出时会再问一次。每行有「撤销」可恢复为建议值。</li>
+      <li><b>相关键</b>：按术语/关系找出的跨族键；<b>勾选</b>只是决定它是否写入导出的术语修订草案，不影响本表对当前条目的决定。</li>
+      <li><b>导出决策 JSON</b> 后运行 <code>python3 scripts/review.py decide --file ...</code>。</li>
+    </ul>
+  </details>
+  <div id="rows"></div>
+</main>
+<footer class="foot">
+  <div class="inner">
+    <div class="bulk">
+      <button id="bulk-keep">当前筛选全用官方</button>
+      <button id="bulk-candidate">当前筛选全用候选</button>
+      <button id="bulk-confirm" title="把当前筛选里已选动作的行标为已确认">当前筛选全部确认</button>
+      <button id="reset" title="所有行恢复建议值并清除备注">全部恢复建议</button>
+      <label class="muted"><input id="only-touched" type="checkbox"> 只导出我确认过的</label>
+    </div>
+    <div class="export">
+      <span id="msg" class="msg" role="status"></span>
+      <button id="export" class="primary">导出决策 JSON</button>
+    </div>
+  </div>
+  <div id="result" class="result" hidden>
+    <div>已导出 <b id="export-count">0</b> 条。<span id="export-note"></span></div>
+    <div class="cmdcopy"><code id="command" class="cmd"></code><button id="copy">复制</button></div>
+  </div>
+</footer>
+<script id="sheet-data" type="application/json">__SHEET_DATA__</script>
+<script>
+(function () {
+  'use strict';
+  var payload = JSON.parse(document.getElementById('sheet-data').textContent);
+  var rows = payload.rows || [];
+  var state = new Map();
+  var dirty = false;
+  var exported = false;
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  rows.forEach(function (row) {
+    state.set(row.key, {
+      action: row.suggestion ? row.suggestion.action : null,
+      value: '',
+      notes: '',
+      touched: false,
+      locked: !!row.locked
+    });
+  });
+
+  document.title = '语言评审 · ' + payload.version;
+  $('title').textContent = '语言评审 · ' + payload.version;
+  $('sub').textContent = payload.run + ' · 待决 ' + payload.stats.open + ' 条' +
+    '（建议先看 ' + (payload.stats.hint || 0) + '）' +
+    ' · 生成于 ' + payload.generated_at;
+
+  var famSelect = $('family');
+  Object.keys(payload.stats.families).sort().forEach(function (fam) {
+    var option = el('option', null, fam + '（' + payload.stats.families[fam] + '）');
+    option.value = fam;
+    famSelect.appendChild(option);
+  });
+
+  function expectOf(row) {
+    return { decision: row.decision, proposed: row.proposed, zh_cn: row.zh_cn };
+  }
+
+  function textBlock(label, text) {
+    var box = el('div', 'text');
+    box.appendChild(el('span', 'label', label));
+    box.appendChild(el('p', null, text || '—'));
+    return box;
+  }
+
+  function makeRelated(row) {
+    if (!row.related || !row.related.length) return null;
+    var details = el('details', 'related');
+    var summary = el('summary', 'related-summary',
+      '相关键 ' + row.related.length + '（勾选要纳入术语修订草案的键）');
+    details.appendChild(summary);
+    details.appendChild(el('p', 'help',
+      '勾选 = 写入导出的 rework-*.json；不勾选仍然显示，只作参考，不影响本表决定。'));
+
+    var list = el('div', 'related-list');
+    row.related.forEach(function (item) {
+      var label = el('label', 'related-item');
+      var box = el('input');
+      box.type = 'checkbox';
+      box.checked = true;
+      box.value = item.key;
+      box.title = '勾选后写入导出的术语修订草案';
+      label.appendChild(box);
+      label.appendChild(el('code', 'related-key', item.key));
+      label.appendChild(el('span', 'related-why', item.relations.join(', ')));
+      var text = (item.en_us || '') +
+        (item.zh_cn ? ' → ' + item.zh_cn : (item.current ? ' → ' + item.current : ''));
+      if (text) label.appendChild(el('span', 'related-text', text));
+      list.appendChild(label);
+    });
+    details.appendChild(list);
+
+    var pick = el('div', 'rework-form');
+    var allBtn = el('button', 'mini', '全选');
+    allBtn.type = 'button';
+    var noneBtn = el('button', 'mini', '全不选');
+    noneBtn.type = 'button';
+    allBtn.addEventListener('click', function () {
+      Array.prototype.forEach.call(list.querySelectorAll('input[type=checkbox]'), function (box) {
+        box.checked = true;
+      });
+    });
+    noneBtn.addEventListener('click', function () {
+      Array.prototype.forEach.call(list.querySelectorAll('input[type=checkbox]'), function (box) {
+        box.checked = false;
+      });
+    });
+    pick.appendChild(allBtn);
+    pick.appendChild(noneBtn);
+    details.appendChild(pick);
+
+    var form = el('div', 'rework-form');
+    var oldInput = el('input');
+    oldInput.type = 'text';
+    oldInput.placeholder = '旧术语（如 冻尸）';
+    var newInput = el('input');
+    newInput.type = 'text';
+    newInput.placeholder = '新术语';
+    var button = el('button', null, '导出术语修订草案');
+    button.type = 'button';
+    var note = el('div', 'rework-note');
+    button.addEventListener('click', function () {
+      var oldTerm = oldInput.value.trim();
+      var newTerm = newInput.value.trim();
+      if (!oldTerm || !newTerm) {
+        flash('请先填写旧术语和新术语');
+        return;
+      }
+      var keys = [row.key];
+      Array.prototype.forEach.call(list.querySelectorAll('input[type=checkbox]'), function (box) {
+        if (box.checked && keys.indexOf(box.value) === -1) keys.push(box.value);
+      });
+      var filename = 'rework-' + row.key.replace(/[^\w.-]+/g, '-') + '.json';
+      var draft = {
+        schema: 1,
+        version: payload.version,
+        action: 'rework',
+        scope: 'term',
+        old: oldTerm,
+        new: newTerm,
+        keys: keys,
+        rationale: '从决策单导出（相关键 ' + keys.length + ' 条）',
+        generated_at: new Date().toISOString()
+      };
+      var blob = new Blob([JSON.stringify(draft, null, 2)], { type: 'application/json' });
+      var url = URL.createObjectURL(blob);
+      var link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+      note.textContent = '已导出。运行：python3 scripts/rework.py runs/' + payload.version +
+        ' --from-json ~/Downloads/' + filename;
+    });
+    form.appendChild(oldInput);
+    form.appendChild(newInput);
+    form.appendChild(button);
+    form.appendChild(note);
+    details.appendChild(form);
+    return details;
+  }
+
+  function makeCard(row, index, st) {
+    var card = el('article', 'row' + (st.locked ? ' locked' : '') + (st.touched ? ' touched' : ''));
+    card.id = 'row-' + index;
+
+    var head = el('div', 'row-head');
+    head.appendChild(el('span', 'seq', String(index + 1).padStart(2, '0')));
+    head.appendChild(el('span', 'fam', row.family));
+    head.appendChild(el('span', 'key', row.key));
+    if (row.reason) head.appendChild(el('span', 'badge reason', row.reason));
+    var touchedBadge = el('span', 'badge touched', '已确认');
+    head.appendChild(touchedBadge);
+    if (st.locked) head.appendChild(el('span', 'badge locked', '只读'));
+    card.appendChild(head);
+
+    var texts = el('div', 'texts');
+    texts.appendChild(textBlock('EN', row.en_us));
+    texts.appendChild(textBlock('官方 zh_cn', row.zh_cn));
+    var candidate = textBlock('候选', row.proposed || '—');
+    if (row.proposed) candidate.className = 'text cand';
+    texts.appendChild(candidate);
+    card.appendChild(texts);
+
+    var meta = el('div', 'meta');
+    if (row.confidence) meta.appendChild(el('span', null, 'confidence ' + row.confidence));
+    if (row.flags && row.flags.length) {
+      meta.appendChild(el('span', null, 'flags ' + row.flags.join(', ')));
+    }
+    (row.findings || []).forEach(function (finding) {
+      var severity = finding.severity || 'INFO';
+      meta.appendChild(el('span', 'finding sev-' + severity,
+        severity + ' ' + finding.code + (finding.message ? '：' + finding.message : '')));
+    });
+    if (meta.childNodes.length) card.appendChild(meta);
+
+    var related = makeRelated(row);
+    if (related) card.appendChild(related);
+
+    if (st.locked) {
+      card.appendChild(el('p', 'note', '已回炉：先用 rework.py 处理，暂不能在决策单里修改。'));
+      return card;
+    }
+
+    var controls = el('div', 'controls');
+    var radios = [];
+    var custom = el('input', 'custom');
+
+    function sync() {
+      card.classList.toggle('touched', st.touched);
+      touchedBadge.hidden = !st.touched;
+      custom.classList.toggle('active', st.action === 'custom');
+      custom.disabled = st.action !== 'custom';
+      radios.forEach(function (entry) {
+        entry.input.disabled = entry.disabled;
+        entry.input.checked = st.action === entry.input.value;
+      });
+      Array.prototype.forEach.call(card.querySelectorAll('.opt'), function (opt) {
+        opt.classList.toggle('sel', opt.querySelector('input').checked);
+      });
+    }
+
+    [
+      ['keep', '官方', !row.zh_cn],
+      ['candidate', '候选', !row.proposed],
+      ['custom', '自定义', false],
+      ['reject', '拒绝', false]
+    ].forEach(function (spec) {
+      var opt = el('label', 'opt');
+      var input = el('input');
+      input.type = 'radio';
+      input.name = 'r-' + index;
+      input.value = spec[0];
+      input.disabled = spec[2];
+      input.checked = st.action === spec[0];
+      input.addEventListener('change', function () {
+        st.action = spec[0];
+        st.touched = true;
+        dirty = true;
+        if (spec[0] === 'custom' && !st.value) st.value = row.proposed || row.zh_cn || '';
+        custom.value = st.value;
+        sync();
+        updateCounts();
+      });
+      opt.appendChild(input);
+      opt.appendChild(document.createTextNode(' ' + spec[1]));
+      controls.appendChild(opt);
+      radios.push({ input: input, disabled: spec[2] });
+    });
+
+    custom.type = 'text';
+    custom.placeholder = '自定义译文';
+    custom.value = st.value;
+    custom.addEventListener('input', function () {
+      st.value = custom.value;
+      st.touched = true;
+      dirty = true;
+      sync();
+    });
+    controls.appendChild(custom);
+
+    var notes = el('input', 'notes');
+    notes.type = 'text';
+    notes.placeholder = '备注 / 拒绝理由（可选）';
+    notes.value = st.notes;
+    notes.addEventListener('input', function () {
+      st.notes = notes.value;
+      st.touched = true;
+      dirty = true;
+    });
+    controls.appendChild(notes);
+
+    var confirmBtn = el('button', 'mini', '确认');
+    confirmBtn.type = 'button';
+    confirmBtn.title = '确认这条（即使沿用建议值也算已复核）';
+    confirmBtn.addEventListener('click', function () {
+      if (!st.action) {
+        flash('先选一个动作，再点确认');
+        return;
+      }
+      st.touched = true;
+      dirty = true;
+      sync();
+      updateCounts();
+    });
+    var undoBtn = el('button', 'mini', '撤销');
+    undoBtn.type = 'button';
+    undoBtn.title = '本条恢复为建议值，并清除备注';
+    undoBtn.addEventListener('click', function () {
+      st.action = row.suggestion ? row.suggestion.action : null;
+      st.value = '';
+      st.notes = '';
+      st.touched = false;
+      dirty = true;
+      render();
+    });
+    controls.appendChild(confirmBtn);
+    controls.appendChild(undoBtn);
+    card.appendChild(controls);
+
+    sync();
+    return card;
+  }
+
+  function matches(row) {
+    var family = famSelect.value;
+    if (family && row.family !== family) return false;
+    if ($('hide-touched').checked && state.get(row.key).touched) return false;
+    var query = $('search').value.trim().toLowerCase();
+    if (query) {
+      var haystack = (row.key + ' ' + row.en_us + ' ' + row.zh_cn + ' ' + row.proposed).toLowerCase();
+      if (haystack.indexOf(query) === -1) return false;
+    }
+    return true;
+  }
+
+  function updateCounts() {
+    var editable = 0, touched = 0, locked = 0, hint = 0;
+    rows.forEach(function (row) {
+      var st = state.get(row.key);
+      if (st.locked) { locked += 1; return; }
+      editable += 1;
+      if (st.touched) touched += 1;
+      if (row.reason) hint += 1;
+    });
+    $('stat-open').textContent = editable + locked;
+    $('stat-hint').textContent = hint;
+    $('stat-touched').textContent = touched;
+    $('stat-untouched').textContent = editable - touched;
+    $('stat-locked').textContent = locked;
+  }
+
+  function render() {
+    var fragment = document.createDocumentFragment();
+    var shown = 0;
+    rows.forEach(function (row, index) {
+      if (!matches(row)) return;
+      fragment.appendChild(makeCard(row, index, state.get(row.key)));
+      shown += 1;
+    });
+    var box = $('rows');
+    box.replaceChildren(fragment);
+    if (!shown) box.appendChild(el('p', 'empty', '没有匹配的条目'));
+    $('shown').textContent = shown;
+    updateCounts();
+  }
+
+  function flash(message) {
+    $('msg').textContent = message;
+    window.setTimeout(function () { $('msg').textContent = ''; }, 4000);
+  }
+
+  function bulk(action) {
+    var targets = rows.filter(function (row) {
+      var st = state.get(row.key);
+      if (st.locked || !matches(row)) return false;
+      return action === 'keep' ? !!row.zh_cn : !!row.proposed;
+    });
+    if (!targets.length) { flash('当前筛选没有可用条目'); return; }
+    var label = action === 'keep' ? '官方' : '候选';
+    if (!window.confirm('把当前显示的 ' + targets.length + ' 条全部设为「' + label + '」？')) return;
+    targets.forEach(function (row) {
+      var st = state.get(row.key);
+      st.action = action;
+      st.touched = true;
+    });
+    dirty = true;
+    render();
+  }
+
+  function collect() {
+    var decisions = [];
+    var invalid = [];
+    var empty = 0;
+    var onlyTouched = $('only-touched').checked;
+    rows.forEach(function (row) {
+      var st = state.get(row.key);
+      if (st.locked) return;
+      if (onlyTouched && !st.touched) return;
+      if (!st.action) { empty += 1; return; }
+      if (st.action === 'custom') {
+        if (!st.value.trim()) { invalid.push(row.key + '：自定义译文为空'); return; }
+        decisions.push({ key: row.key, action: 'value', value: st.value,
+          notes: st.notes, expect: expectOf(row) });
+      } else if (st.action === 'candidate') {
+        if (!row.proposed) { invalid.push(row.key + '：没有候选'); return; }
+        decisions.push({ key: row.key, action: 'value', value: row.proposed,
+          notes: st.notes, expect: expectOf(row) });
+      } else if (st.action === 'keep') {
+        if (!row.zh_cn) { invalid.push(row.key + '：没有官方译文'); return; }
+        decisions.push({ key: row.key, action: 'keep',
+          notes: st.notes, expect: expectOf(row) });
+      } else if (st.action === 'reject') {
+        decisions.push({ key: row.key, action: 'reject',
+          feedback: st.notes, expect: expectOf(row) });
+      }
+    });
+    return { decisions: decisions, invalid: invalid, empty: empty };
+  }
+
+  $('export').addEventListener('click', function () {
+    var result = collect();
+    if (result.invalid.length) {
+      flash('有 ' + result.invalid.length + ' 条需要修正：' +
+        result.invalid.slice(0, 2).join('；') + (result.invalid.length > 2 ? '…' : ''));
+      return;
+    }
+    if (!result.decisions.length) { flash('没有可导出的条目'); return; }
+    var untouched = result.decisions.filter(function (item) {
+      return !state.get(item.key).touched;
+    }).length;
+    if (untouched && !window.confirm(
+      '有 ' + untouched + ' 条仍是默认建议、你还没确认过。仍要一起导出吗？')) return;
+
+    var output = {
+      schema: 1,
+      version: payload.version,
+      generated_at: new Date().toISOString(),
+      reviewer: 'sheet',
+      decisions: result.decisions
+    };
+    var filename = 'sheet-decisions-' + payload.version.replace(/[^\w.-]+/g, '-') + '.json';
+    var blob = new Blob([JSON.stringify(output, null, 2)], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+
+    exported = true;
+    $('export-count').textContent = result.decisions.length;
+    $('export-note').textContent = result.empty
+      ? '另有 ' + result.empty + ' 条未选择，未包含在文件里。'
+      : '文件在浏览器的下载目录（通常为 ~/Downloads）。';
+    $('command').textContent = 'python3 scripts/review.py decide --file ~/Downloads/' + filename;
+    $('result').classList.add('show');
+    $('result').hidden = false;
+    document.body.classList.add('exported');
+    dirty = false;
+    flash('已导出 ' + result.decisions.length + ' 条');
+  });
+
+  $('copy').addEventListener('click', function () {
+    var text = $('command').textContent;
+    function done() { $('copy').textContent = '已复制'; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallback(); });
+    } else {
+      fallback();
+    }
+    function fallback() {
+      var area = document.createElement('textarea');
+      area.value = text;
+      document.body.appendChild(area);
+      area.select();
+      try { document.execCommand('copy'); done(); } catch (err) { $('copy').textContent = '复制失败'; }
+      area.remove();
+    }
+  });
+
+  $('bulk-keep').addEventListener('click', function () { bulk('keep'); });
+  $('bulk-candidate').addEventListener('click', function () { bulk('candidate'); });
+  $('bulk-confirm').addEventListener('click', function () {
+    var targets = rows.filter(function (row) {
+      var st = state.get(row.key);
+      return !st.locked && matches(row) && st.action;
+    });
+    if (!targets.length) { flash('当前筛选没有已选动作的行'); return; }
+    targets.forEach(function (row) { state.get(row.key).touched = true; });
+    dirty = true;
+    render();
+    flash('已确认 ' + targets.length + ' 条');
+  });
+  $('reset').addEventListener('click', function () {
+    if (!window.confirm('放弃当前选择，全部恢复为建议值？')) return;
+    rows.forEach(function (row) {
+      var st = state.get(row.key);
+      st.action = row.suggestion ? row.suggestion.action : null;
+      st.value = '';
+      st.notes = '';
+      st.touched = false;
+    });
+    dirty = true;
+    render();
+  });
+  $('hide-touched').addEventListener('change', render);
+  famSelect.addEventListener('change', render);
+  var searchTimer = null;
+  $('search').addEventListener('input', function () {
+    window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(render, 120);
+  });
+
+  window.addEventListener('beforeunload', function (event) {
+    if (dirty && !exported) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

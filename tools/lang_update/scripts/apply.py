@@ -133,7 +133,7 @@ def _validate_entries(
             code="VALIDATION_ERROR",
             detail="\n".join(errors[:12]),
             next_command=(
-                f"python scripts/review.py list --queue A  # 修正后重跑；"
+                f"python scripts/review.py list --pending-only  # 修正后重跑；"
                 f"确需强写加 --force"
             ),
         )

@@ -101,22 +101,29 @@ class ReviewTests(unittest.TestCase):
         with open(self.run / "review.csv", encoding="utf-8", newline="") as fh:
             return list(csv.DictReader(fh))
 
-    def _accept(self):
+    def _accept(self, include_modify: bool = False):
         return review.cmd_accept(
-            SimpleNamespace(run=str(self.run), family="block")
+            SimpleNamespace(
+                run=str(self.run), family="block", include_modify=include_modify
+            )
         )
 
     def test_accept_respects_guardrails(self) -> None:
         self.assertEqual(self._accept(), 0)
         rows = {row["key"]: row for row in self._rows()}
         self.assertEqual(rows["block.keep"]["decision"], "accepted")
-        self.assertEqual(rows["block.modify"]["decision"], "accepted")
+        self.assertEqual(rows["block.modify"]["decision"], "pending")
         self.assertEqual(rows["block.lowconf"]["decision"], "pending")
         self.assertEqual(rows["block.review"]["decision"], "pending")
         self.assertEqual(rows["block.risk"]["decision"], "pending")
         self.assertEqual(rows["block.override"]["decision"], "pending")
         self.assertEqual(rows["block.human"]["reviewer"], "alice")
         self.assertIn("bulk:block", rows["block.keep"]["reviewer"])
+
+    def test_accept_include_modify(self) -> None:
+        self.assertEqual(self._accept(include_modify=True), 0)
+        rows = {row["key"]: row for row in self._rows()}
+        self.assertEqual(rows["block.modify"]["decision"], "accepted")
         self.assertIn("bulk:block", rows["block.modify"]["reviewer"])
 
     def test_accept_is_idempotent(self) -> None:

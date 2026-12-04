@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
-"""Human review interface: three queues, batch accept, summary, status.
+"""Human review interface: pending list, batch accept, summary, status.
+
+Every new key starts as ``pending``; the ``queue`` column is only an attention
+hint (A = flagged, B = unflagged), never a permission to skip review.
 
     python scripts/review.py build runs/26.4-rc-1   # internal: candidates -> review.csv
     python scripts/review.py summary [--check]
-    python scripts/review.py list --queue A
+    python scripts/review.py list --pending-only
     python scripts/review.py set --key ... --value ...
     python scripts/review.py reject --key ... --feedback ...
     python scripts/review.py rework --key ... --feedback ...
     python scripts/review.py accept --family block
     python scripts/review.py unaccept --family block --since 2026-12-04T15:00:00+08:00
     python scripts/review.py status
+    python scripts/review.py related --key <key> [--old 旧] [--new 新] [--json]
+    python scripts/review.py sheet [--out sheet.html] [--open]
+    python scripts/review.py decide --file decisions.json [--dry-run]
 
 If ``--run`` is omitted the most recently updated ``runs/*`` directory is used.
-``review.py`` never writes ``decisions.json`` and never decides a ``queue=A``
-row on the user's behalf.
+``review.py`` never writes ``decisions.json`` and never decides a pending row
+on the user's behalf.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ import argparse
 import json
 import re
 import sys
+import webbrowser
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -42,6 +49,7 @@ from common import (
     cli,
     ensure_tool_dependencies,
     family_of,
+    load_main,
     load_progress,
     mark_stage,
     now_iso,
@@ -54,25 +62,13 @@ from common import (
     require_run_dir,
     run_dir_for,
     save_progress,
-    sha1_text,
     stage_three_lines,
     version_from_run_dir,
     write_json_atomic,
     write_review_if_changed,
+    write_text_atomic,
 )
-
-QUEUE_SAMPLE_PCT = {
-    "block": 10,
-    "item": 10,
-    "subtitles": 10,
-    "mco": 20,
-    "options": 20,
-    "commands": 20,
-    "narration": 20,
-}
-DEFAULT_SAMPLE_PCT = 15
-
-
+from related import build_corpus, related_for
 # ---------------------------------------------------------------------------
 # Run selection and shared loaders
 # ---------------------------------------------------------------------------
@@ -158,6 +154,27 @@ def has_blocking_finding(
 # Queue rules
 # ---------------------------------------------------------------------------
 
+def a_queue_reason(
+    row: dict[str, str], findings: list[dict[str, Any]]
+) -> str:
+    """Why a pending queue=A row still needs a human (single source of truth)."""
+    status = row.get("status") or ""
+    if status == "REVIEW":
+        return "REVIEW"
+    if status == "SKIP":
+        return "SKIP"
+    flags = row_flags(row)
+    if flags & RISK_FLAGS:
+        return "风险 flag"
+    if flags & FORMAT_FLAGS:
+        return "格式 flag"
+    if findings:
+        return "校验 " + str(findings[0].get("code"))
+    if row_confidence(row) < BULK_MIN_CONFIDENCE:
+        return "自评低"
+    return "证据不足"
+
+
 def queue_for(
     candidate: dict[str, Any],
     validation: dict[str, list[dict[str, Any]]],
@@ -185,12 +202,6 @@ def queue_for(
     return "A"
 
 
-def sample_bucket(key: str, family: str) -> bool:
-    pct = QUEUE_SAMPLE_PCT.get(family, DEFAULT_SAMPLE_PCT)
-    value = int(sha1_text(f"{key}\0{family}")[:8], 16) % 100
-    return value < pct
-
-
 def bulk_ineligible_reasons(
     row: dict[str, str],
     candidate: dict[str, Any] | None,
@@ -203,8 +214,6 @@ def bulk_ineligible_reasons(
     flags = row_flags(row)
     key = row.get("key") or ""
 
-    if (row.get("queue") or "") != "B":
-        reasons.append(f"queue={row.get('queue') or '?'}（只接受 B）")
     if (row.get("decision") or "") not in {"pending", "accepted"}:
         reasons.append(f"decision={row.get('decision')}（已裁决）")
     if (
@@ -229,10 +238,8 @@ def bulk_ineligible_reasons(
         reasons.append("有未解释的校验 WARN/ERROR")
 
     if status == "MODIFY":
-        if row_confidence(row) < BULK_MIN_CONFIDENCE:
-            reasons.append(
-                f"置信度 {row_confidence(row):.2f} < {BULK_MIN_CONFIDENCE}"
-            )
+        # ``confidence`` is a self-reported hint, not a gate: bulk acceptance
+        # is blocked by concrete evidence/flags, never by the model's vibes.
         evidence = (
             [e for e in (candidate or {}).get("evidence_keys", []) if e]
             if candidate
@@ -291,11 +298,6 @@ def build_review_rows(
         decision = "pending"
         reviewer = ""
         notes = ""
-        if queue == "B" and sample_bucket(key, family):
-            queue = "C"
-            decision = "accepted"
-            reviewer = f"sample:{family}"
-            notes = f"抽检样本（queue=C, {timestamp}）"
 
         new_rows.append(
             {
@@ -369,8 +371,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         f"生成评审表 {target} → {pretty_relative(run_dir / 'review.csv')}",
         (
             f"共 {summary['totals']['total']} / pending {summary['totals']['pending']} / "
-            f"A {summary['totals']['queues']['A']} / B {summary['totals']['queues']['B']} / "
-            f"C {summary['totals']['queues']['C']}"
+            f"建议先看 {summary['totals']['queues']['A']} / 其余 "
+            f"{summary['totals']['queues']['B'] + summary['totals']['queues']['C']}"
         ),
         "python scripts/review.py summary",
     )
@@ -491,21 +493,7 @@ def compute_summary(run_dir: Path, rows: list[dict[str, str]]) -> dict[str, Any]
         if queue == "A" and decision == "pending":
             bucket["a_total"] += 1
             bucket["a_keys"].append(key)
-            flags = row_flags(row)
-            if status == "REVIEW":
-                bucket["a_reasons"]["REVIEW"] += 1
-            elif status == "SKIP":
-                bucket["a_reasons"]["SKIP"] += 1
-            elif flags & RISK_FLAGS:
-                bucket["a_reasons"]["风险 flag"] += 1
-            elif flags & FORMAT_FLAGS:
-                bucket["a_reasons"]["格式 flag"] += 1
-            elif findings:
-                bucket["a_reasons"]["校验 " + str(findings[0].get("code"))] += 1
-            elif row_confidence(row) < BULK_MIN_CONFIDENCE:
-                bucket["a_reasons"]["低置信"] += 1
-            else:
-                bucket["a_reasons"]["证据不足"] += 1
+            bucket["a_reasons"][a_queue_reason(row, findings)] += 1
 
     for bucket in families.values():
         bucket["status"] = dict(bucket["status"])
@@ -541,7 +529,8 @@ def _summary_body(summary: dict[str, Any]) -> str:
         "",
         f"- 条目 {totals['total']}；pending {totals['pending']}；rework {totals['rework']}；"
         f"accepted {totals['accepted']}；edited {totals['edited']}；rejected {totals['rejected']}",
-        f"- 队列 A {totals['queues']['A']} / B {totals['queues']['B']} / C {totals['queues']['C']}",
+        f"- 建议先看 {totals['queues']['A']} 条 / 其余 "
+        f"{totals['queues']['B'] + totals['queues']['C']} 条",
         f"- 校验 ERROR {summary['validation']['errors']} / "
         f"WARN {summary['validation']['warnings']} / INFO {summary['validation']['infos']}",
     ]
@@ -551,7 +540,7 @@ def _summary_body(summary: dict[str, Any]) -> str:
     )
     if ranked:
         lines.append("- 先看：" + "、".join(
-            f"{family}（A {bucket['queues']['A']}）" if bucket["queues"]["A"]
+            f"{family}（提示 {bucket['queues']['A']}）" if bucket["queues"]["A"]
             else f"{family}（pending {bucket['pending']}）"
             for family, bucket in ranked[:6]
         ))
@@ -559,8 +548,8 @@ def _summary_body(summary: dict[str, Any]) -> str:
 
     for family, bucket in sorted(summary["families"].items()):
         lines.append(
-            f"## {family}（A {bucket['queues']['A']} / B {bucket['queues']['B']} / "
-            f"C {bucket['queues']['C']}；pending {bucket['pending']}）"
+            f"## {family}（建议先看 {bucket['queues']['A']} / 其余 "
+            f"{bucket['queues']['B'] + bucket['queues']['C']}；pending {bucket['pending']}）"
         )
         lines.append("")
         a_keys = bucket.get("a_keys") or []
@@ -570,13 +559,13 @@ def _summary_body(summary: dict[str, Any]) -> str:
                 f"{reason} ×{count}" for reason, count in sorted(reasons.items())
             )
             lines.append(
-                f"- 必须逐条：{bucket.get('a_total', 0)} 条"
+                f"- 建议先看：{bucket.get('a_total', 0)} 条"
                 f"（示例：{', '.join(a_keys[:5])}；{reason_text}）"
             )
         else:
-            lines.append("- 必须逐条：0 条")
+            lines.append("- 建议先看：0 条")
         lines.append(
-            f"- 可批量接受：{bucket['queues']['B']} 条"
+            f"- 未触发提示：{bucket['queues']['B'] + bucket['queues']['C']} 条"
             + (
                 "（证据："
                 + ", ".join(
@@ -588,7 +577,8 @@ def _summary_body(summary: dict[str, Any]) -> str:
                 else ""
             )
         )
-        lines.append(f"- 抽检：{bucket['queues']['C']} 条")
+        if bucket["queues"]["C"]:
+            lines.append(f"- 旧抽检样本：{bucket['queues']['C']} 条（重建后并入普通待决）")
         lines.append(
             f"- 校验：{bucket['errors']} ERROR / {bucket['warnings']} WARN / "
             f"{bucket['infos']} INFO"
@@ -598,8 +588,8 @@ def _summary_body(summary: dict[str, Any]) -> str:
     lines.append("---")
     lines.append("")
     lines.append(
-        "下一步：`python scripts/review.py list --queue A`；"
-        "B 队列可 `python scripts/review.py accept --family <family>`。"
+        "下一步：`python scripts/review.py list --pending-only`；"
+        "可按族 `accept --family`（仍受 REVIEW/风险/格式/证据护栏限制）。"
     )
     lines.append("")
     return "\n".join(lines)
@@ -657,7 +647,8 @@ def cmd_summary(args: argparse.Namespace) -> int:
     totals = summary["totals"]
     print(
         f"{summary['target']}：{totals['total']} 条；pending {totals['pending']}；"
-        f"A {totals['queues']['A']} / B {totals['queues']['B']} / C {totals['queues']['C']}"
+        f"建议先看 {totals['queues']['A']} / 其余 "
+        f"{totals['queues']['B'] + totals['queues']['C']}"
     )
     print(
         f"校验：ERROR {summary['validation']['errors']} / "
@@ -671,7 +662,7 @@ def cmd_summary(args: argparse.Namespace) -> int:
         print(
             "先看："
             + "、".join(
-                f"{family}（A {bucket['queues']['A']}，pending {bucket['pending']}）"
+                f"{family}（提示 {bucket['queues']['A']}，pending {bucket['pending']}）"
                 for family, bucket in ranked[:6]
             )
         )
@@ -683,10 +674,41 @@ def cmd_summary(args: argparse.Namespace) -> int:
 # list / set / reject / rework
 # ---------------------------------------------------------------------------
 
+def cmd_related(args: argparse.Namespace) -> int:
+    run_dir = select_run(args.run)
+    corpus = build_corpus(run_dir)
+    if args.key not in corpus.entries:
+        raise CliError(
+            f"review.csv / main 中没有这个 key：{args.key}",
+            ExitCode.ERROR,
+            code="KEY_MISSING",
+            next_command="python scripts/review.py list --pending-only",
+        )
+    items = related_for(
+        corpus,
+        args.key,
+        old_term=args.old or "",
+        new_term=args.new or "",
+        limit=args.limit,
+    )
+    if args.json:
+        print(json.dumps(items, ensure_ascii=False, indent=2))
+        return ExitCode.OK
+    print(f"{args.key} 的相关键：{len(items)} 条（只读建议，不会自动改）")
+    for item in items:
+        reason = ", ".join(item["relations"])
+        value = item.get("zh_cn") or item.get("current") or ""
+        print(f"- {item['key']}  [{item['family']}]  关系：{reason}")
+        if item.get("en_us") or value:
+            print(f"    en={item.get('en_us') or '—'}")
+            print(f"    zh={value or '—'}")
+    return ExitCode.OK
+
+
 def _format_row(row: dict[str, str]) -> str:
     proposed = row.get("proposed") or row.get("final_zh_meme") or "—"
     return (
-        f"[{row.get('family')}/{row.get('queue')}] {row['key']}\n"
+        f"[{row.get('family')}] {row['key']}\n"
         f"  status={row.get('status')} decision={row.get('decision')} "
         f"confidence={row.get('confidence') or '—'} flags={row.get('flags') or '—'}\n"
         f"  en_us={row.get('en_us') or '—'}\n"
@@ -752,16 +774,24 @@ def _save_after_edit(run_dir: Path, rows: list[dict[str, str]]) -> int:
     return 0 if changed else 0
 
 
-def cmd_set(args: argparse.Namespace) -> int:
-    run_dir = select_run(args.run)
-    rows = read_review(run_dir / "review.csv")
-    row = _find_row(rows, args.key)
-    value = args.value
+def _apply_set(
+    row: dict[str, str],
+    *,
+    value: str,
+    notes: str | None = None,
+    sfc: str | None = None,
+    sfw: str | None = None,
+    clear_overrides: bool = False,
+    reviewer: str | None = None,
+) -> None:
+    """Mutate one review row as ``set`` does; shared by CLI and ``decide``."""
     if value == row.get("zh_cn"):
         row["status"] = "KEEP"
         row["decision"] = "accepted"
         row["final_zh_meme"] = ""
         row["proposed"] = value
+        if notes:
+            row["notes"] = _append_note(row.get("notes", ""), notes)
         row["notes"] = _append_note(
             row.get("notes", ""), "人工确认使用官方 zh_cn（按 KEEP 处理）"
         )
@@ -770,15 +800,41 @@ def cmd_set(args: argparse.Namespace) -> int:
         row["final_zh_meme"] = value
         if (row.get("status") or "") == "KEEP":
             row["status"] = "MODIFY"
-        row["notes"] = args.notes if args.notes is not None else row.get("notes", "")
-    if args.sfc is not None:
-        row["sfc_value"] = args.sfc
-    if args.sfw is not None:
-        row["sfw_value"] = args.sfw
-    if args.clear_overrides:
+        row["notes"] = notes if notes is not None else row.get("notes", "")
+    if sfc is not None:
+        row["sfc_value"] = sfc
+    if sfw is not None:
+        row["sfw_value"] = sfw
+    if clear_overrides:
         row["sfc_value"] = ""
         row["sfw_value"] = ""
-    row["reviewer"] = args.reviewer or row.get("reviewer") or "human"
+    row["reviewer"] = reviewer or row.get("reviewer") or "human"
+
+
+def _apply_reject(
+    row: dict[str, str], *, feedback: str, reviewer: str | None = None
+) -> None:
+    """Mutate one review row as ``reject`` does; shared by CLI and ``decide``."""
+    row["decision"] = "rejected"
+    row["final_zh_meme"] = ""
+    row["feedback"] = feedback or row.get("feedback", "")
+    row["reviewer"] = reviewer or row.get("reviewer") or "human"
+    row["notes"] = _append_note(row.get("notes", ""), "人工拒绝")
+
+
+def cmd_set(args: argparse.Namespace) -> int:
+    run_dir = select_run(args.run)
+    rows = read_review(run_dir / "review.csv")
+    row = _find_row(rows, args.key)
+    _apply_set(
+        row,
+        value=args.value,
+        notes=args.notes,
+        sfc=args.sfc,
+        sfw=args.sfw,
+        clear_overrides=args.clear_overrides,
+        reviewer=args.reviewer,
+    )
     _save_after_edit(run_dir, rows)
     print(f"已更新 {args.key}：decision={row['decision']} value={row.get('final_zh_meme') or row.get('proposed')}")
     return ExitCode.OK
@@ -788,11 +844,7 @@ def cmd_reject(args: argparse.Namespace) -> int:
     run_dir = select_run(args.run)
     rows = read_review(run_dir / "review.csv")
     row = _find_row(rows, args.key)
-    row["decision"] = "rejected"
-    row["final_zh_meme"] = ""
-    row["feedback"] = args.feedback or row.get("feedback", "")
-    row["reviewer"] = args.reviewer or row.get("reviewer") or "human"
-    row["notes"] = _append_note(row.get("notes", ""), "人工拒绝")
+    _apply_reject(row, feedback=args.feedback, reviewer=args.reviewer)
     _save_after_edit(run_dir, rows)
     print(f"已拒绝 {args.key}；理由已写入 feedback")
     return ExitCode.OK
@@ -810,6 +862,354 @@ def cmd_rework(args: argparse.Namespace) -> int:
     _save_after_edit(run_dir, rows)
     print(f"已打回 {args.key}；进入回炉队列（不写 decisions.json）")
     return ExitCode.OK
+
+
+# ---------------------------------------------------------------------------
+# Offline sheet: decide in a browser, apply with ``decide --file``
+# ---------------------------------------------------------------------------
+
+SHEET_ACTIONS = frozenset({"keep", "value", "reject"})
+SHEET_TEMPLATE_PATH = Path(__file__).resolve().parent / "sheet_template.html"
+
+
+def _sheet_payload(
+    run_dir: Path,
+    rows: list[dict[str, str]],
+    validation: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    open_rows = [
+        row
+        for row in rows
+        if (row.get("decision") or "pending") in {"pending", "rework"}
+    ]
+    corpus = build_corpus(run_dir, main=load_main(), rows=rows)
+    queue_order = {"A": 0, "B": 1, "C": 2}
+    open_rows.sort(
+        key=lambda row: (
+            queue_order.get(row.get("queue") or "", 9),
+            row.get("family") or "",
+            row["key"],
+        )
+    )
+    families = Counter(
+        row.get("family") or family_of(row["key"]) for row in open_rows
+    )
+    queue_counts = Counter(row.get("queue") or "" for row in open_rows)
+    payload_rows: list[dict[str, Any]] = []
+    for row in open_rows:
+        findings = validation.get(row["key"], [])
+        decision = row.get("decision") or "pending"
+        queue = row.get("queue") or ""
+        locked = decision == "rework"
+        proposed = row.get("proposed") or ""
+        zh_cn = row.get("zh_cn") or ""
+        suggestion = None
+        if not locked:
+            if proposed:
+                suggestion = {"action": "candidate"}
+            elif zh_cn:
+                suggestion = {"action": "keep"}
+        if locked:
+            reason = "已回炉"
+        elif queue == "A":
+            reason = a_queue_reason(row, findings)
+        else:
+            reason = ""  # 未触发提示；UI 不显示队列标签
+        payload_rows.append(
+            {
+                "key": row["key"],
+                "queue": queue,
+                "family": row.get("family") or family_of(row["key"]),
+                "en_us": row.get("en_us") or "",
+                "zh_cn": zh_cn,
+                "proposed": proposed,
+                "status": row.get("status") or "",
+                "confidence": row.get("confidence") or "",
+                "flags": parse_flags(row.get("flags")),
+                "reason": reason,
+                "findings": [
+                    {
+                        "severity": str(finding.get("severity") or ""),
+                        "code": str(finding.get("code") or ""),
+                        "message": str(finding.get("message") or ""),
+                    }
+                    for finding in findings
+                ],
+                "decision": decision,
+                "locked": locked,
+                "suggestion": suggestion,
+                "related": related_for(corpus, row["key"], limit=12),
+            }
+        )
+    return {
+        "schema": 1,
+        "version": version_from_run_dir(run_dir),
+        "generated_at": now_iso(),
+        "run": pretty_relative(run_dir),
+        "rows": payload_rows,
+        "stats": {
+            "queues": dict(sorted(queue_counts.items())),
+            "hint": sum(
+                1 for row in payload_rows if row["reason"] and not row["locked"]
+            ),
+            "open": len(open_rows),
+            "editable": sum(1 for row in payload_rows if not row["locked"]),
+            "locked": sum(1 for row in payload_rows if row["locked"]),
+            "related_pairs": sum(len(row["related"]) for row in payload_rows),
+            "families": dict(sorted(families.items())),
+        },
+    }
+
+
+def _json_for_html(payload: Any) -> str:
+    """JSON that is safe inside a <script> block (no literal ``<``)."""
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return (
+        text.replace("<", "\\u003c")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def render_sheet_html(payload: dict[str, Any]) -> str:
+    try:
+        template = SHEET_TEMPLATE_PATH.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise CliError(
+            f"决策单模板缺失或不可读：{SHEET_TEMPLATE_PATH}",
+            ExitCode.ERROR,
+            code="SHEET_TEMPLATE_MISSING",
+        ) from exc
+    if template.count("__SHEET_DATA__") != 1:
+        raise CliError(
+            f"决策单模板必须有且只有一个数据占位符：{SHEET_TEMPLATE_PATH}",
+            ExitCode.ERROR,
+            code="SHEET_TEMPLATE_INVALID",
+        )
+    return template.replace("__SHEET_DATA__", _json_for_html(payload))
+
+
+def cmd_sheet(args: argparse.Namespace) -> int:
+    run_dir = select_run(args.run)
+    rows = read_review(run_dir / "review.csv")
+    validation = load_validation_map(run_dir)
+    payload = _sheet_payload(run_dir, rows, validation)
+    out = Path(args.out).expanduser() if args.out else run_dir / "sheet.html"
+    if not out.parent.exists():
+        out.parent.mkdir(parents=True, exist_ok=True)
+    write_text_atomic(out, render_sheet_html(payload))
+    stats = payload["stats"]
+    print(
+        f"✔ 已生成决策单 {pretty_relative(out)}："
+        f"待决 {stats['open']} 条（建议先看 {stats['hint']}；"
+        f"回炉只读 {stats['locked']}）"
+    )
+    print("  在浏览器中打开，导出 sheet-decisions-<version>.json 后运行：")
+    print("  python scripts/review.py decide --file <导出的 json>")
+    if args.open:
+        try:
+            webbrowser.open(out.resolve().as_uri())
+        except (OSError, RuntimeError) as exc:  # pragma: no cover - env dependent
+            print(f"  （无法自动打开浏览器：{exc}）")
+    return ExitCode.OK
+
+
+def _read_decisions_file(path: str) -> dict[str, Any]:
+    decisions_path = Path(path).expanduser()
+    if not decisions_path.exists():
+        raise CliError(
+            f"决策单不存在：{decisions_path}",
+            ExitCode.ERROR,
+            code="DECISIONS_MISSING",
+            next_command="python scripts/review.py sheet",
+        )
+    try:
+        data = json.loads(decisions_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CliError(
+            f"决策单不是合法 JSON：{exc}",
+            ExitCode.ERROR,
+            code="DECISIONS_INVALID",
+            next_command="重新导出 decisions.json",
+        ) from exc
+    if not isinstance(data, dict):
+        raise CliError(
+            "决策单顶层必须是对象",
+            ExitCode.ERROR,
+            code="DECISIONS_INVALID",
+        )
+    return data
+
+
+def _decide_value(row: dict[str, str], action: str, item: dict[str, Any]) -> str:
+    if action == "keep":
+        value = row.get("zh_cn") or ""
+        if not value:
+            raise ValueError("该条没有官方 zh_cn，不能选「官方」")
+        return value
+    if action == "reject":
+        return ""
+    raw = item.get("value")
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("action=value 需要非空 value")
+    return raw
+
+
+def _already_applied(
+    row: dict[str, str], action: str, value: str
+) -> bool:
+    decision = row.get("decision") or "pending"
+    if action == "reject":
+        return decision == "rejected"
+    if action == "keep":
+        return decision == "accepted" and (row.get("status") or "") == "KEEP"
+    if value == (row.get("zh_cn") or ""):
+        return decision == "accepted" and (row.get("status") or "") == "KEEP"
+    return decision == "edited" and (row.get("final_zh_meme") or "") == value
+
+
+def _expect_mismatch(
+    row: dict[str, str], expect: Any
+) -> str | None:
+    if expect is None:
+        return None
+    if not isinstance(expect, dict):
+        return "expect 必须是对象"
+    for field in ("decision", "proposed", "zh_cn", "status"):
+        if field in expect and str(expect.get(field) or "") != str(
+            row.get(field) or ""
+        ):
+            return f"决策单已过期（{field} 已变化），请重新生成 sheet"
+    return None
+
+
+def cmd_decide(args: argparse.Namespace) -> int:
+    run_dir = select_run(args.run)
+    data = _read_decisions_file(args.file)
+    version = version_from_run_dir(run_dir)
+    file_version = str(data.get("version") or "").strip()
+    if file_version and file_version != version:
+        raise CliError(
+            f"决策单属于 {file_version}，当前运行是 {version}",
+            ExitCode.ERROR,
+            code="VERSION_MISMATCH",
+            next_command=f"python scripts/review.py sheet --run runs/{version}",
+        )
+    items = data.get("decisions")
+    if not isinstance(items, list) or not items:
+        raise CliError(
+            "决策单没有 decisions 条目",
+            ExitCode.ERROR,
+            code="DECISIONS_EMPTY",
+            next_command="在决策单里做出选择后重新导出",
+        )
+
+    rows = read_review(run_dir / "review.csv")
+    by_key = {row["key"]: row for row in rows}
+    reviewer = args.reviewer or str(data.get("reviewer") or "") or None
+    applied: list[str] = []
+    skipped: list[dict[str, str]] = []
+    failed: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def fail(key: str, code: str, message: str) -> None:
+        failed.append({"key": key, "code": code, "message": message})
+
+    for raw_item in items:
+        if not isinstance(raw_item, dict):
+            fail("", "INVALID_ITEM", "decisions 条目必须是对象")
+            continue
+        key = str(raw_item.get("key") or "").strip()
+        action = str(raw_item.get("action") or "").strip()
+        if not key:
+            fail("", "KEY_MISSING", "条目缺少 key")
+            continue
+        if key in seen:
+            fail(key, "DUPLICATE", "同一 key 在决策单里出现多次")
+            continue
+        seen.add(key)
+        row = by_key.get(key)
+        if row is None:
+            fail(key, "KEY_MISSING", "review.csv 中没有这个 key")
+            continue
+        if action not in SHEET_ACTIONS:
+            fail(key, "INVALID_ACTION", f"未知 action：{action or '（空）'}")
+            continue
+        try:
+            value = _decide_value(row, action, raw_item)
+        except ValueError as exc:
+            fail(key, "INVALID_VALUE", str(exc))
+            continue
+
+        mismatch = _expect_mismatch(row, raw_item.get("expect"))
+        if (row.get("decision") or "pending") != "pending":
+            # Re-applying the same file is a no-op, not a stale conflict: the
+            # expectation describes the row *before* the first apply.
+            if _already_applied(row, action, value):
+                skipped.append({"key": key, "code": "ALREADY", "message": "已应用过"})
+            else:
+                fail(
+                    key,
+                    "ALREADY_DECIDED",
+                    f"已裁决为 {row.get('decision')}，不覆盖",
+                )
+            continue
+
+        if mismatch:
+            fail(key, "STALE", mismatch)
+            continue
+
+        if not args.dry_run:
+            notes = str(raw_item.get("notes") or "").strip()
+            if action in {"keep", "value"}:
+                _apply_set(
+                    row,
+                    value=value,
+                    notes=notes or None,
+                    reviewer=reviewer,
+                )
+            else:
+                _apply_reject(
+                    row,
+                    feedback=str(raw_item.get("feedback") or ""),
+                    reviewer=reviewer,
+                )
+        applied.append(key)
+
+    if applied and not args.dry_run:
+        _save_after_edit(run_dir, rows)
+
+    result = {
+        "version": version,
+        "file": pretty_relative(Path(args.file).expanduser()),
+        "dry_run": bool(args.dry_run),
+        "applied": applied,
+        "skipped": skipped,
+        "failed": failed,
+    }
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"决策单 {pretty_relative(Path(args.file).expanduser())}：{len(items)} 条"
+        )
+        print(
+            f"  应用 {len(applied)} / 跳过 {len(skipped)}（已应用）/ 失败 {len(failed)}"
+        )
+        for item in failed[:20]:
+            label = item["key"] or "（无 key）"
+            print(f"  - {label}：{item['message']}（{item['code']}）")
+        if len(failed) > 20:
+            print(f"  …… 另有 {len(failed) - 20} 条失败")
+        if args.dry_run:
+            print("  dry-run：未写盘")
+        elif applied:
+            print(f"  已写入 {pretty_relative(run_dir / 'review.csv')} 并更新摘要")
+        if failed:
+            print("  下一步：修正上面的条目后重新导出")
+        else:
+            print("  下一步：python scripts/review.py status")
+    return ExitCode.ERROR if failed else ExitCode.OK
 
 
 # ---------------------------------------------------------------------------
@@ -847,14 +1247,22 @@ def cmd_accept(args: argparse.Namespace) -> int:
     eligible: list[dict[str, str]] = []
     skipped: list[tuple[dict[str, str], list[str]]] = []
     already = 0
+    include_modify = bool(getattr(args, "include_modify", False))
     for row in family_rows:
-        if row.get("queue") == "C" and row.get("decision") == "accepted":
+        if (
+            (row.get("status") or "").upper() == "MODIFY"
+            and not include_modify
+            and (row.get("decision") or "pending") == "pending"
+        ):
+            skipped.append(
+                (row, ["MODIFY 默认逐条；确认批量可加 --include-modify"])
+            )
             continue
         reasons = bulk_ineligible_reasons(row, candidates.get(row["key"]), validation)
         if reasons:
             if (row.get("decision") or "") == "accepted" and row.get("reviewer") == f"bulk:{family}":
                 already += 1
-            elif row.get("queue") == "B":
+            elif (row.get("decision") or "pending") == "pending":
                 skipped.append((row, reasons))
         else:
             eligible.append(row)
@@ -877,25 +1285,24 @@ def cmd_accept(args: argparse.Namespace) -> int:
         changed_rows.append(row)
 
     if not changed_rows:
-        pending_b = [
+        pending = [
             row
             for row in family_rows
-            if row.get("queue") == "B"
-            and (row.get("decision") or "pending") == "pending"
+            if (row.get("decision") or "pending") == "pending"
         ]
-        if already or not pending_b:
-            print(f"{family}：没有待批量接受的 B 条目（无改动）")
+        if already or not pending:
+            print(f"{family}：没有待批量接受的条目（无改动）")
             return ExitCode.OK
         details = "\n".join(
             f"- {row['key']}: " + "; ".join(reasons)
             for row, reasons in skipped[:10]
         )
         raise CliError(
-            f"{family} 没有可批量接受的条目（{len(skipped)} 条被护栏拦下）",
+            f"{family} 没有可批量接受的条目（{len(skipped)} 条需逐条或未过护栏）",
             ExitCode.VALIDATION_ERROR,
             code="BULK_INELIGIBLE",
             detail=details,
-            next_command="python scripts/review.py list --queue A",
+            next_command="python scripts/review.py list --pending-only",
         )
 
     _save_after_edit(run_dir, rows)
@@ -903,7 +1310,7 @@ def cmd_accept(args: argparse.Namespace) -> int:
         f"{family}：批量接受 {len(changed_rows)} 条（reviewer=bulk:{family}, {timestamp}）"
     )
     if skipped:
-        print(f"  护栏拦下 {len(skipped)} 条（留 A 队列）：")
+        print(f"  护栏拦下 {len(skipped)} 条（需要逐条判断）：")
         for row, reasons in skipped[:8]:
             print(f"  - {row['key']}: " + "; ".join(reasons))
     return ExitCode.OK
@@ -975,8 +1382,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         f"edited {totals.get('edited', 0)} / rejected {totals.get('rejected', 0)}"
     )
     print(
-        f"  queue A {totals.get('queue:A', 0)} / B {totals.get('queue:B', 0)} / "
-        f"C {totals.get('queue:C', 0)}"
+        f"  建议先看 {totals.get('queue:A', 0)} / 其余 "
+        f"{totals.get('queue:B', 0) + totals.get('queue:C', 0)}"
     )
     print(
         f"  validation ERROR {vsummary['errors']} / WARN {vsummary['warnings']} / "
@@ -1000,7 +1407,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--run", default=None, help="运行目录；默认最近一次 runs/*")
 
-    parser = argparse.ArgumentParser(description="评审队列接口（只读写 review.csv）")
+    parser = argparse.ArgumentParser(description="评审接口（只读写 review.csv）")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     build = subparsers.add_parser("build", parents=[common], help="候选 -> review.csv（内部）")
@@ -1012,7 +1419,7 @@ def build_parser() -> argparse.ArgumentParser:
     summary.add_argument("--check", action="store_true", help="断言摘要与 CSV 聚合一致")
     summary.set_defaults(func=cmd_summary)
 
-    listing = subparsers.add_parser("list", parents=[common], help="列出队列")
+    listing = subparsers.add_parser("list", parents=[common], help="列出条目")
     listing.add_argument("--queue", choices=list(REVIEW_QUEUES))
     listing.add_argument("--family")
     listing.add_argument("--pending-only", action="store_true")
@@ -1042,8 +1449,41 @@ def build_parser() -> argparse.ArgumentParser:
     rework.add_argument("--reviewer")
     rework.set_defaults(func=cmd_rework)
 
-    accept = subparsers.add_parser("accept", parents=[common], help="按族批量接受 B 队列")
+    related = subparsers.add_parser(
+        "related", parents=[common], help="按术语/关系找相关键（只读）"
+    )
+    related.add_argument("--key", required=True)
+    related.add_argument("--old", default=None, help="旧术语（中文，可选）")
+    related.add_argument("--new", default=None, help="新术语（中文，可选）")
+    related.add_argument("--limit", type=int, default=12)
+    related.add_argument("--json", action="store_true")
+    related.set_defaults(func=cmd_related)
+
+    sheet = subparsers.add_parser(
+        "sheet", parents=[common], help="生成离线评审网页（全部待决）"
+    )
+    sheet.add_argument("run_pos", nargs="?", default=None, help=argparse.SUPPRESS)
+    sheet.add_argument("--out", default=None, help="输出路径；默认 runs/<version>/sheet.html")
+    sheet.add_argument("--open", action="store_true", help="生成后用浏览器打开")
+    sheet.set_defaults(func=cmd_sheet)
+
+    decide = subparsers.add_parser(
+        "decide", parents=[common], help="应用网页导出的 decisions.json"
+    )
+    decide.add_argument("run_pos", nargs="?", default=None, help=argparse.SUPPRESS)
+    decide.add_argument("--file", required=True, help="网页导出的 decisions.json")
+    decide.add_argument("--dry-run", action="store_true", help="只校验，不写盘")
+    decide.add_argument("--reviewer", default=None, help="写入 reviewer 字段")
+    decide.add_argument("--json", action="store_true", help="输出机器可读结果")
+    decide.set_defaults(func=cmd_decide)
+
+    accept = subparsers.add_parser("accept", parents=[common], help="按族批量接受 KEEP（MODIFY 需逐条或 --include-modify）")
     accept.add_argument("--family", required=True)
+    accept.add_argument(
+        "--include-modify",
+        action="store_true",
+        help="连 MODIFY 一起批量接受（默认只批 KEEP）",
+    )
     accept.set_defaults(func=cmd_accept)
 
     unaccept = subparsers.add_parser("unaccept", parents=[common], help="撤销批量接受")

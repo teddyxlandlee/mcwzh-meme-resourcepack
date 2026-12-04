@@ -8,7 +8,10 @@ Providers
 ``auto``      use OpenAI-compatible HTTP when ``LANG_UPDATE_BASE_URL`` +
               ``LANG_UPDATE_API_KEY`` (or ``config.local.json``) are set,
               otherwise fall back to ``offline``.
-``openai``    force an OpenAI-compatible ``/chat/completions`` endpoint.
+``openai``    force an OpenAI-compatible HTTP endpoint.  DeepSeek goes through
+              its Responses API with ``text.format=json_schema``; Chat
+              Completions ``json_object`` is the fallback for gateways that do
+              not support schema output.
 ``heuristic`` deterministic, evidence-only candidate builder (no model, no
               cost).  Useful for smoke tests and for families where the suffix
               template is unambiguous.
@@ -28,6 +31,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +71,43 @@ from common import (
 
 OUTPUT_CHARS_PER_ENTRY = 200
 BATCH_SIZE = 20
+
+# JSON Schema for one generation batch.  DeepSeek supports this on the
+# Responses API (`text.format`); Chat Completions only supports json_object,
+# which is used as the fallback.
+BATCH_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "results": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string"},
+                    "status": {
+                        "type": "string",
+                        "enum": ["KEEP", "MODIFY", "REVIEW", "SKIP"],
+                    },
+                    "zh_meme": {"type": "string"},
+                    "alternatives": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "rationale": {"type": "string"},
+                    "evidence_keys": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "confidence": {"type": "number"},
+                    "flags": {"type": "array", "items": {"type": "string"}},
+                    "questions": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["key", "status", "zh_meme", "confidence"],
+            },
+        }
+    },
+    "required": ["results"],
+}
 
 
 # ---------------------------------------------------------------------------
@@ -544,6 +585,10 @@ def heuristic_candidates(
     return results
 
 
+class ResponseFormatUnsupported(RuntimeError):
+    """Provider rejected the requested structured-output format."""
+
+
 def _endpoint(base_url: str) -> str:
     url = base_url.rstrip("/")
     if url.endswith("/chat/completions"):
@@ -551,50 +596,143 @@ def _endpoint(base_url: str) -> str:
     return url + "/chat/completions"
 
 
-def call_openai(
+def _responses_endpoint(base_url: str) -> str:
+    url = base_url.rstrip("/")
+    if url.endswith("/responses"):
+        return url
+    if url.endswith("/chat/completions"):
+        return url[: -len("/chat/completions")] + "/responses"
+    return url + "/responses"
+
+
+def _is_deepseek(settings: dict[str, Any]) -> bool:
+    from urllib.parse import urlparse
+
+    host = (urlparse(str(settings.get("base_url") or "")).hostname or "").lower()
+    return "deepseek" in host
+
+
+def _post_json(
+    url: str,
+    payload: dict[str, Any],
+    settings: dict[str, Any],
+) -> Any:
+    import requests
+
+    headers = {
+        "Authorization": f"Bearer {settings['api_key']}",
+        "Content-Type": "application/json",
+    }
+    response = requests.post(
+        url,
+        json=payload,
+        headers=headers,
+        timeout=settings.get("timeout", 120),
+    )
+    if response.status_code in {400, 404, 422}:
+        raise ResponseFormatUnsupported(
+            f"Responses API 结构化输出不可用（HTTP {response.status_code}）"
+        )
+    response.raise_for_status()
+    return response
+
+
+def _parse_json_content(content: str) -> Any:
+    return json.loads(_strip_code_fences(content))
+
+
+def _results_from_response_body(body: dict[str, Any]) -> Any:
+    output = body.get("output") or []
+    texts: list[str] = []
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        for part in item.get("content") or []:
+            if isinstance(part, dict) and part.get("type") == "output_text":
+                texts.append(str(part.get("text") or ""))
+    content = "".join(texts)
+    if not content.strip():
+        raise ValueError("Responses API 返回缺少 output_text")
+    return _parse_json_content(content)
+
+
+def call_responses(
     settings: dict[str, Any],
     system_prompt: str,
     user_payload: dict[str, Any],
     *,
     max_tokens: int,
 ) -> tuple[Any, dict[str, int], float]:
-    import requests
+    payload: dict[str, Any] = {
+        "model": settings["model"],
+        "instructions": system_prompt,
+        "input": json.dumps(user_payload, ensure_ascii=False),
+        "max_output_tokens": max_tokens,
+        "text": {
+            "format": {
+                "type": "json_schema",
+                "name": "translation_batch",
+                "schema": BATCH_SCHEMA,
+            }
+        },
+    }
+    if settings.get("temperature") is not None:
+        payload["temperature"] = settings.get("temperature", 0.7)
+    response = _post_json(_responses_endpoint(settings["base_url"]), payload, settings)
+    body = response.json()
+    if body.get("status") in {"failed", "incomplete"}:
+        raise ValueError(
+            f"Responses API 未完成：{body.get('status')} "
+            f"{body.get('error') or body.get('incomplete_details') or ''}"
+        )
+    data = _results_from_response_body(body)
+    usage = body.get("usage") or {}
+    prompt_tokens = int(usage.get("input_tokens") or 0)
+    completion_tokens = int(usage.get("output_tokens") or 0)
+    if not prompt_tokens:
+        prompt_tokens = approx_tokens(system_prompt) + approx_tokens(
+            json.dumps(user_payload, ensure_ascii=False)
+        )
+    if not completion_tokens:
+        completion_tokens = approx_tokens(json.dumps(data, ensure_ascii=False))
+    cost = estimate_cost(settings["model"], prompt_tokens, completion_tokens)
+    return data, {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+    }, cost
 
-    if not settings.get("base_url"):
-        raise CliError(
-            "provider=openai 但没有配置 base_url",
-            ExitCode.ERROR,
-            code="MODEL_NOT_CONFIGURED",
-            next_command=(
-                "export LANG_UPDATE_BASE_URL=... LANG_UPDATE_API_KEY=... "
-                "LANG_UPDATE_MODEL=..."
-            ),
-        )
-    if not settings.get("api_key"):
-        raise CliError(
-            "provider=openai 但没有配置 api_key",
-            ExitCode.ERROR,
-            code="MODEL_NOT_CONFIGURED",
-            next_command=(
-                "export LANG_UPDATE_BASE_URL=... LANG_UPDATE_API_KEY=... "
-                "LANG_UPDATE_MODEL=..."
-            ),
-        )
+
+def call_chat(
+    settings: dict[str, Any],
+    system_prompt: str,
+    user_payload: dict[str, Any],
+    *,
+    max_tokens: int,
+    use_schema: bool,
+) -> tuple[Any, dict[str, int], float]:
+    import requests
 
     messages = [
         {"role": "system", "content": system_prompt},
-        {
-            "role": "user",
-            "content": json.dumps(user_payload, ensure_ascii=False),
-        },
+        {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
     ]
-    payload = {
+    payload: dict[str, Any] = {
         "model": settings["model"],
         "messages": messages,
         "temperature": settings.get("temperature", 0.7),
         "max_tokens": max_tokens,
-        "response_format": {"type": "json_object"},
     }
+    if use_schema:
+        payload["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "translation_batch",
+                "strict": False,
+                "schema": BATCH_SCHEMA,
+            },
+        }
+    else:
+        payload["response_format"] = {"type": "json_object"}
     headers = {
         "Authorization": f"Bearer {settings['api_key']}",
         "Content-Type": "application/json",
@@ -605,8 +743,13 @@ def call_openai(
         headers=headers,
         timeout=settings.get("timeout", 120),
     )
-    if response.status_code == 400:
-        # Some OpenAI-compatible gateways reject response_format.
+    if use_schema and response.status_code in {400, 404, 422}:
+        raise ResponseFormatUnsupported(
+            f"Chat Completions json_schema 不可用（HTTP {response.status_code}）"
+        )
+    if response.status_code == 400 and not use_schema:
+        # Some gateways reject response_format entirely; plain text + prompt
+        # remains a last resort.
         payload.pop("response_format", None)
         response = requests.post(
             _endpoint(settings["base_url"]),
@@ -617,8 +760,7 @@ def call_openai(
     response.raise_for_status()
     body = response.json()
     content = body["choices"][0]["message"]["content"]
-    content = _strip_code_fences(content)
-    data = json.loads(content)
+    data = _parse_json_content(content)
     usage = body.get("usage") or {}
     prompt_tokens = int(usage.get("prompt_tokens") or 0)
     completion_tokens = int(usage.get("completion_tokens") or 0)
@@ -633,6 +775,55 @@ def call_openai(
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
     }, cost
+
+
+def call_openai(
+    settings: dict[str, Any],
+    system_prompt: str,
+    user_payload: dict[str, Any],
+    *,
+    max_tokens: int,
+) -> tuple[Any, dict[str, int], float]:
+    """Prefer JSON Schema; fall back to ``json_object`` when unsupported.
+
+    DeepSeek Chat Completions does not accept ``response_format.json_schema``;
+    its Responses API does (via ``text.format``).  Other OpenAI-compatible
+    gateways may accept the Chat Completions schema form.  Either way, an
+    unsupported format disables schema for the rest of this run and retries
+    with ``json_object``.
+    """
+
+    schema_supported = not settings.get("schema_unsupported")
+    if schema_supported:
+        try:
+            if _is_deepseek(settings):
+                return call_responses(
+                    settings,
+                    system_prompt,
+                    user_payload,
+                    max_tokens=max_tokens,
+                )
+            return call_chat(
+                settings,
+                system_prompt,
+                user_payload,
+                max_tokens=max_tokens,
+                use_schema=True,
+            )
+        except ResponseFormatUnsupported as exc:
+            settings["schema_unsupported"] = True
+            print(
+                f"  ! JSON Schema 不可用，回退 json_object：{exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+    return call_chat(
+        settings,
+        system_prompt,
+        user_payload,
+        max_tokens=max_tokens,
+        use_schema=False,
+    )
 
 
 def _strip_code_fences(content: str) -> str:
@@ -820,6 +1011,13 @@ def generate(
     else:
         estimated = 0.0
 
+    retries = max(0, int(settings.get("retries", 3)))
+    print(
+        f"生成候选：{len(entries)} 条 / {len(batches)} 批；"
+        f"provider={effective_provider}；model={settings.get('model')}；"
+        f"每批最多重试 {retries} 次",
+        flush=True,
+    )
     mark_stage(
         run_dir,
         progress,
@@ -844,6 +1042,11 @@ def generate(
     for index, (family, batch_entries) in enumerate(batches):
         batch_id = f"{target}/{family}-{index + 1:02d}"
         keys = [str(e["key"]) for e in batch_entries]
+        print(
+            f"  → {batch_id}（{index + 1}/{len(batches)}，"
+            f"{len(batch_entries)} 条）开始",
+            flush=True,
+        )
 
         if effective_provider == "offline":
             results = offline_candidates(
@@ -866,6 +1069,10 @@ def generate(
             cached = None if no_cache else _cache_read(settings["model"], cache_key)
             if cached and isinstance(cached.get("response"), dict):
                 cache_hits += 1
+                print(
+                    f"  · {batch_id} 缓存命中（{len(batch_entries)} 条）",
+                    flush=True,
+                )
                 results = normalize_batch(
                     cached["response"],
                     batch_entries,
@@ -880,13 +1087,17 @@ def generate(
                 )
                 response = None
                 last_error: Exception | None = None
-                for attempt in range(int(settings.get("retries", 3)) + 1):
+                for attempt in range(retries + 1):
+                    started_at = time.monotonic()
                     try:
                         response, usage, cost = call_openai(
                             settings,
                             SYSTEM_PROMPT,
                             user_payload,
-                            max_tokens=max(1024, 260 * len(batch_entries)),
+                            # 20 entries with rationale/alternatives can exceed
+                            # 5k tokens; truncation used to surface as a JSON
+                            # decode error and waste every retry.
+                            max_tokens=max(2048, 400 * len(batch_entries)),
                         )
                         results = normalize_batch(
                             response,
@@ -916,6 +1127,13 @@ def generate(
                                 },
                             )
                         last_error = None
+                        elapsed = time.monotonic() - started_at
+                        print(
+                            f"  ✓ {batch_id}（{done + 1}/{len(batches)}，"
+                            f"{len(batch_entries)} 条，{elapsed:.1f}s，"
+                            f"${cost:.4f}）",
+                            flush=True,
+                        )
                         break
                     except CliError:
                         # Configuration errors are not retryable; failing the
@@ -924,12 +1142,21 @@ def generate(
                         raise
                     except Exception as exc:  # noqa: BLE001 - provider errors vary
                         last_error = exc
-                        if attempt < int(settings.get("retries", 3)):
-                            continue
+                        if attempt < retries:
+                            delay = min(2 ** attempt, 8)
+                            print(
+                                f"  ! {batch_id} 第 {attempt + 1}/{retries + 1} 次失败："
+                                f"{type(exc).__name__}: {exc}；{delay}s 后重试",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                            time.sleep(delay)
                 if last_error is not None:
                     print(
-                        f"  ! 批次 {batch_id} 失败，全部落 REVIEW：{last_error}",
+                        f"  ! 批次 {batch_id} 重试 {retries} 次仍失败，"
+                        f"{len(batch_entries)} 条全部落 REVIEW：{last_error}",
                         file=sys.stderr,
+                        flush=True,
                     )
                     results = [
                         normalize_result(
@@ -950,6 +1177,12 @@ def generate(
 
         for result in results:
             by_key[result["key"]] = result
+        if effective_provider != "openai":
+            print(
+                f"  ✓ {batch_id}（{done + 1}/{len(batches)}，"
+                f"{len(batch_entries)} 条，{effective_provider}）",
+                flush=True,
+            )
         done += 1
         progress["cost_usd"] = round(base_cost + total_cost, 8)
         mark_stage(
@@ -1015,6 +1248,12 @@ def main() -> int:
         "--no-cache", action="store_true", help="忽略 cache/llm 批次缓存"
     )
     parser.add_argument(
+        "--retries",
+        type=int,
+        default=None,
+        help="单批失败重试次数（默认取 LANG_UPDATE_MAX_RETRIES / 配置 / 3）",
+    )
+    parser.add_argument(
         "--from-jsonl",
         default=None,
         help="导入外部候选（DSH workflow / 手工生成的 candidates JSONL）",
@@ -1036,6 +1275,8 @@ def main() -> int:
         api_key=args.api_key,
     )
     provider = args.provider or settings["provider"]
+    if args.retries is not None:
+        settings["retries"] = max(0, args.retries)
     from_jsonl = args.from_jsonl or args.from_jsonl_alias
     stats = generate(
         run_dir,

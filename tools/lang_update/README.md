@@ -8,7 +8,7 @@
 >
 > **AI 标记**：`LLM` = 可用/需要语言模型；`DSH` = 可选，由 agent 代跑/汇总/起草；`人工` = 必须人签字。**只有 `generate` 内置 LLM 调用**；其他“LLM 评审”都是把 `runs/<version>/` 产物交给 DSH/模型，不会自动改 `review.csv`。
 >
-> **模型代号**：`F` = `deepseek-v4.1-flash`（默认，便宜）；`P` = `deepseek-v4-pro`（A 队列/术语/争议）；`Q` = `qwen3.7-flash`（极低成本试跑，需端点提供）。DSH 的评审质量取决于**会话模型**，`LANG_UPDATE_MODEL` 只影响 `generate`。
+> **模型代号**：`F` = `deepseek-v4.1-flash`（默认，便宜）；`P` = `deepseek-v4-pro`（术语/争议/重点条目）；`Q` = `qwen3.7-flash`（极低成本试跑，需端点提供）。DSH 的评审质量取决于**会话模型**，`LANG_UPDATE_MODEL` 只影响 `generate`。
 
 **哪些步骤需要 AI（速览）**
 
@@ -17,8 +17,8 @@
 | 安装/自检 | 不需要 | 可代跑 | 看结果 | — |
 | 差异 `--until diff` | 可选复核 | 可代跑 | 看异常 | `F` |
 | 生成候选 | **必需**（AI 路径） | 可代跑 | 评审候选 | `F`，难族 `P` |
-| 摘要 / A 队列 | 可建议 | 可汇总 | **裁决 A** | `P`（A）/`F`（摘要） |
-| B 队列批量接受 | 可抽检 | 可代跑* | 点名该族 | `F` |
+| 摘要 / 待决列表 | 可建议 | 可汇总 | **逐条裁决** | `P`（重点）/`F`（摘要） |
+| 按族批量接受 | 可抽检 | 可代跑* | 点名该族 | `F` |
 | 校验 `validation.json` | 可解释 | 可汇总 | 修值/拒绝 | `F`/`P` |
 | apply | 可复核 dry-run | 可代跑 dry-run | **确认写入** | `P` |
 | audit | 可解释 | 可代跑 | 看冲突 | `F`/`P` |
@@ -92,9 +92,13 @@ python3 scripts/run.py 26.4-rc-1  # 内置 LLM 生成；先看成本再执行
 
 # 3. 看还剩多少、先看哪一族
 python3 scripts/review.py summary  # DSH 可读；LLM 可排优先级
+
+# 4. 网页里做决定：生成离线决策单，导出后再应用
+python3 scripts/review.py sheet --open
+python3 scripts/review.py decide --file ~/Downloads/sheet-decisions-26.4-rc-1.json
 ```
 
-> **LLM/DSH**：第 1 条 LLM 可选、DSH 可代跑；第 2 条是唯一内置 LLM 的步骤；第 3 条 DSH 可读摘要、LLM 可给优先顺序，但都不能替人裁决。**Agent**：“跑完三条，把 diff 五类计数、pending 数和建议先看的 3 个族列出来。” **模型**：`F`（生成/摘要）；异常多或要第二意见用 `P`。
+> **LLM/DSH**：第 1 条 LLM 可选、DSH 可代跑；第 2 条是唯一内置 LLM 的步骤；第 3 条 DSH 可读摘要、LLM 可给优先顺序，但都不能替人裁决；第 4 条的选择必须由人做出。**Agent**：“跑完前三条，把 diff 五类计数、pending 数和建议先看的 3 个族列出来；需要时生成决策单交给用户。” **模型**：`F`（生成/摘要）；异常多或要第二意见用 `P`。
 
 第 1 次会联网下载；中断后重跑同一条命令即可，默认断点续跑。
 
@@ -117,30 +121,33 @@ python3 scripts/run.py 26.4-rc-1 --explain  # DSH 可代跑
 
 ---
 
-## 4. 评审：只处理该处理的
+## 4. 评审：所有条目一视同仁
 
-`review.py` 默认操作最近一次 `runs/*`；同时存在多个版本时，给命令加 `--run runs/<version>`。它把条目分成三个队列：
+`review.py` 默认操作最近一次 `runs/*`；同时存在多个版本时加 `--run runs/<version>`。
 
-| 队列 | 是什么 | 怎么处理 |
+**没有 A/B/C 门槛**：每个新键都先落成 `pending`，由你决定。`review.csv` 的 `queue` 列只保留作「提示」排序（A = 触发了警报，B = 没触发），不再决定谁能批量接受、谁会被自动接受。C 的抽样自动接受已移除。
+
+> 旧 run 里已经自动接受的 C 不会自动迁移；要全量复核，对该 run 跑一次 `python3 scripts/review.py build runs/<version> --reset`（会丢弃该 run 已有裁决）。
+
+| 提示 | 触发条件 | 界面 |
 |---|---|---|
-| **A** | 必须逐条看：`REVIEW`、带风险标记、低置信、证据不足、带 `sfc`/`sfw` 覆盖等 | 用 `set` / `reject` 逐条决定 |
-| **B** | 高置信、无风险、校验通过的 `MODIFY`，以及全部 `KEEP` | 按族批量接受，或抽查 |
-| **C** | 每族按比例自动抽检的已接受条目 | 已自动接受；发现问题再改 |
+| **建议先看** | `REVIEW`/`SKIP`、风险/格式 flag、校验 WARN/ERROR、MODIFY 自评 `< 0.85` 或证据 `< 2` | 排在最前，显示原因 |
+| **未触发提示** | 其余（全部 KEEP + 高自评 MODIFY） | 正常列出，不隐藏 |
 
-> **LLM/DSH**：A 只能由 LLM/DSH 给建议，人工定；B 可由 DSH 在用户明确点名后按族代跑（护栏内置）；C 可让 LLM/DSH 抽检。**Agent**：“读 summary 和 A 队列，给每条一句风险/建议，不要 set、不要 accept。” **模型**：`P`（A 队列）；`F`（B/C 摘要）。
+> **`confidence` 是模型自报或启发式硬编码，未校准**；只用于排序和展示，不是“可以免检”的依据。本版本 B/未提示的 147 条 KEEP 里就有 42 条自评 `< 0.85`。
 
-先看摘要和 A 队列：
+先看摘要和待决列表：
 
 ```bash
-python3 scripts/review.py summary            # DSH 可代读；LLM 可排优先级
-python3 scripts/review.py list --queue A     # LLM 只给建议，不落盘
-python3 scripts/review.py list --queue A --limit 5  # 先抽几条试审
+python3 scripts/review.py summary                 # DSH 可代读；LLM 可排优先级
+python3 scripts/review.py list --pending-only     # 全部待决
+python3 scripts/review.py list --pending-only --limit 5  # 先抽几条试审
 ```
 
 一条记录长这样：
 
 ```text
-[advancements/A] advancements.adventure.what_goes_around_comes_around.description
+[advancements] advancements.adventure.what_goes_around_comes_around.description
   status=REVIEW decision=pending confidence=0.30 flags=one_off
   en_us=Kill a Frostbite using an Ice Ball
   zh_cn=用冰球杀死冻尸
@@ -150,37 +157,90 @@ python3 scripts/review.py list --queue A --limit 5  # 先抽几条试审
 - `en_us`：官方英文。
 - `zh_cn`：官方简体中文，也是 KEEP 的基础。
 - `proposed`：模型/模板候选；`—` 表示没有候选，需要你定。
-- `flags` / `confidence`：为什么它被放进 A。
+- `flags` / `confidence`：提示原因；`confidence` 仅供参考。
 
-> **LLM/DSH**：LLM 可解释 `flags/confidence`、给 2 个译法；DSH 可查 `neighbors.jsonl` 证据；最终值仍由人给。**Agent**：“对这条给两个译法和引用证据键，标明风险，不要写回。” **模型**：`P`。
+> **LLM/DSH**：DSH 可解释 `flags/confidence`、给译法、查 `neighbors.jsonl`；最终值仍由人给。**Agent**：“对待决条目给建议和证据键，不要写回。” **模型**：`P`。
 
 ### 常用动作
 
 ```bash
 # 采用官方译文（记 KEEP）
-python3 scripts/review.py set --key <key> --value "<官方 zh_cn>"  # 人工给值
+python3 scripts/review.py set --key <key> --value "<官方 zh_cn>" --notes "理由"  # 人工给值
 
 # 采用自己的梗体译文（记 MODIFY）
-python3 scripts/review.py set --key <key> --value "<你的译文>" --notes "理由"  # DSH 可代写，值必须人给
+python3 scripts/review.py set --key <key> --value "<你的译文>" --notes "理由"  # 值必须人给
 
-# 拒绝：不写入主文件
-python3 scripts/review.py reject --key <key> --feedback "保留官方译名"  # 人工决定；LLM 可起草理由
+# 拒绝：不写入主文件；理由写进 feedback
+python3 scripts/review.py reject --key <key> --feedback "保留官方译名"
 
 # 打回回炉（会阻塞 apply，需用 rework.py 处理）
-python3 scripts/review.py rework --key <key> --feedback "术语要统一"  # LLM/DSH 可起草；人工批准
+python3 scripts/review.py rework --key <key> --feedback "术语要统一"
 
-# 接受某族全部 B 队列条目
+# 按族批量接受 KEEP（MODIFY 默认逐条；确认要批 MODIFY 加 --include-modify）
 python3 scripts/review.py accept --family block  # 用户明确点名该族后，DSH 才可代跑
 
 # 撤销该族所有批量接受；也可加 --since <ISO 时间> 只回滚某次
-python3 scripts/review.py unaccept --family block  # DSH 可代跑
+python3 scripts/review.py unaccept --family block
 ```
 
 > **LLM/DSH**：`set/reject` 必须人给结论，DSH 只代写；`rework` 可由 LLM 起草；`accept` 必须用户明确点名该族。**Agent**：“只执行我明确给出的 set/reject/accept；执行后报改了哪些 key、护栏拦下哪些。” **模型**：`P`（起草/复核）；`F`（批量摘要）。
 
-`accept --family` 有护栏：**不会**碰 `REVIEW`、`SKIP`、风险标记、低置信、证据不足、带 `term_revision_id`、带非空 `sfc`/`sfw`、以及已人工裁决的条目。重复执行是幂等的。
+`accept --family` 默认只批 `KEEP`（沿用官方），因为 `MODIFY` 是创作，拒绝率高；确认要批 `MODIFY` 时显式加 `--include-modify`。护栏与队列无关：**不会**碰 `REVIEW`、`SKIP`、风险/格式 flag、证据不足、带 `term_revision_id`、带非空 `sfc`/`sfw`、以及已人工裁决的条目。重复执行是幂等的。
 
-> **术语级回炉**：LLM 可起草 `rework.py --create` 的 old/new/keys，DSH 可整理影响面；必须人工 `--approve`。**Agent**：“根据 feedback 起草 revision 和影响键，等批准后再算影响面。” **模型**：`P`。
+### 术语传播（跨族，不是按前缀）
+
+`family`（`entity.` / `item.` / `subtitles.`）是命名空间桶，不是语义单位。改 `Frostbite` 真正相关的是 `item.minecraft.frostbite_spawn_egg`、`subtitles.entity.frostbite.*`、`advancements...description`（"Kill a Frostbite…"），它们跨族。
+
+```bash
+# 只读：按 key token / 英文词 / 值 / 同基名 / 后缀 / 邻居关系找相关键
+python3 scripts/review.py related --key entity.minecraft.frostbite --limit 20
+
+# 从 key 直接生成 term 修订：自动带出相关键，仍要人工 approve
+python3 scripts/rework.py runs/26.4-rc-1 --create \
+  --from-key entity.minecraft.frostbite --old 冻尸 --new <新译> --scope term
+python3 scripts/rework.py runs/26.4-rc-1 --approve TR-... --by <name>
+python3 scripts/rework.py runs/26.4-rc-1 --revision TR-...
+```
+
+- `--scope term` 沿关系图扩散，包含**尚未 apply 的新键**（用 review.csv 的候选值）；`--scope family` 仍可用，但只作为弱提示。
+- 只生成 `rework-review.csv` 和影响面，不会自动改值；机械替换只在值真的含旧术语且格式安全时发生。
+- 决策单导出的 `rework-*.json` 可用 `python3 scripts/rework.py runs/<version> --from-json <file>` 导入为 draft。
+- 改单条仍然不会自动传播；传播是显式动作。
+
+### 用决策单网页（推荐给人用）
+
+不想逐条敲 `set` 时，先生成离线决策单（单文件、无服务器，双击即可打开）：
+
+```bash
+python3 scripts/review.py sheet            # 写 runs/<version>/sheet.html
+python3 scripts/review.py sheet --open     # 生成并用浏览器打开
+```
+
+- 列出**全部**待决条目；建议先看的排在最前，但不隐藏任何行。
+- 按建议预选（有候选选候选，否则官方）；按族筛选、搜索、批量「当前筛选全用官方/候选」。
+- 每行可写备注；备注写入 `notes`，选「拒绝」时写入 `feedback`。
+- 每行有「确认」/「撤销」：确认 = 已复核（即使沿用建议值），撤销 = 恢复建议值并清备注。页头「已确认」= 改过或点过确认的行数。
+- 每行可展开「相关键 N」：列出跨族相关键及关系；**勾选**决定是否写入 `rework-*.json` 草案（不勾选只是参考），填旧/新术语即可导出。
+- 「回炉」条目只读，先用 `rework.py` 处理。
+- 点「导出决策 JSON」会下载 `sheet-decisions-<version>.json`；这是**输入清单**，不是 `runs/<version>/decisions.json`。
+- 页面不写任何文件；真正落盘仍在 `decide`。
+
+导出后应用：
+
+```bash
+python3 scripts/review.py decide --file ~/Downloads/sheet-decisions-26.4-rc-1.json
+# 先看会改什么、不写盘：
+python3 scripts/review.py decide --file ~/Downloads/sheet-decisions-26.4-rc-1.json --dry-run
+```
+
+`decide` 应用的是**你明确做出的选择**，因此不套用批量护栏（护栏只属于 `accept --family`）：
+
+- 接受任意 `pending` 条目；`set` 动作的备注写入 `notes`，`reject` 写入 `feedback`。
+- 决策单带生成时的快照；`review.csv` 变了会报 `STALE`，要求重新生成，不拿旧值覆盖。
+- 同一份文件重复执行是幂等的（已应用会跳过）。
+- 失败不静默：逐条列出 key + 原因（`STALE` / `KEY_MISSING` / `ALREADY_DECIDED` …），成功的仍然落盘。
+
+> **LLM/DSH**：`sheet` 只读生成，DSH 可代跑；`decide` 是人做出选择后的落盘动作，DSH 可代跑并回报失败条目，但**不能替人改选择**。**模型**：—。
 
 ### 校验结果
 
@@ -204,10 +264,10 @@ python3 scripts/review.py status  # DSH 可代跑；无需 LLM
 
 > **LLM/DSH**：不需要 LLM；DSH 可代跑并回报 `0/2/4`。**Agent**：“跑 status，报 pending/rework/校验计数，不要改数据。” **模型**：—。
 
-`status` 里的 `queue A` 是该队列的**总条数**，不是剩余数；还剩多少看 `pending`。只看未处理的 A 队列：
+`status` 里的「建议先看」只是提示条数，不是剩余数；还剩多少看 `pending`：
 
 ```bash
-python3 scripts/review.py list --queue A --pending-only  # 只读；DSH 可代跑
+python3 scripts/review.py list --pending-only  # 只读；DSH 可代跑
 ```
 
 > 不要手写或手改 `review.csv`、`decisions.json`、`candidates.jsonl`、`zh_meme.json`。要改就用上面的命令，否则审计和幂等会失效。
@@ -282,9 +342,13 @@ python3 scripts/run.py 26.4-rc-1 --until ship  # 人工确认后；DSH 可代跑
 
 > **LLM/DSH**：这是唯一真正调用 LLM 的流水线步骤；DSH 可代跑，但先报成本。**Agent**：“先报预估成本和批次，再生成；失败批次列出来。” **模型**：`F` 默认；高风险族/质量不够用 `P`。
 
+生成时每批会打印进度；失败会按指数退避重试（默认 3 次，`--retries` 或 `LANG_UPDATE_MAX_RETRIES` 可调）。重试耗尽才把该批落 `REVIEW` 并标 `model_batch_failed`，不会静默混进候选。
+
+**结构化输出**：DeepSeek 的 Chat Completions `response_format` 只接受 `text` / `json_object`；`json_schema` 只在 Responses API 的 `text.format` 里支持。因此 DeepSeek 默认走 `POST /responses` + `text.format=json_schema`，遇到 400/404/422（不支持 schema）自动回退到 `/chat/completions` + `json_object`，并在后续批次记住该 fallback。其他 OpenAI 兼容端点先试 Chat Completions 的 `response_format.json_schema`，再回退 `json_object`。
+
 没有模型时：
 
-- `auto` 会进入 `offline`：每条都落 `REVIEW`，流程完整，但 A 队列会很多；
+- `auto` 会进入 `offline`：每条都落 `REVIEW`，流程完整，但「建议先看」会很多；
 - `--provider heuristic` 用确定性模板处理一部分 `block.*` 后缀，适合冒烟，不能替代模型。
 
 配置 OpenAI 兼容端点（环境变量）：
@@ -325,10 +389,10 @@ python3 scripts/run.py 26.4-rc-1 --max-cost 1.00  # 生成阶段硬上限；DSH 
 | 任务 | 建议 |
 |---|---|
 | 批量候选、摘要、分诊 | `F`（`deepseek-v4.1-flash`） |
-| A 队列第二意见、术语、争议、apply 复核 | `P`（`deepseek-v4.1-pro`） |
+| 重点条目第二意见、术语、争议、apply 复核 | `P`（`deepseek-v4.1-pro`） |
 | 极低成本冒烟 | `Q`（`qwen3.7-flash`，需端点提供） |
 
-这些是建议，按你的端点实际可用的模型名替换；`F/P/Q` 只是本文的代号。`LANG_UPDATE_MODEL` 只控制 `generate`。DSH 读报告、给建议用的是**会话模型**，两者可以不同；做 A 队列复核时建议把 DSH 会话切到 `P`。
+这些是建议，按你的端点实际可用的模型名替换；`F/P/Q` 只是本文的代号。`LANG_UPDATE_MODEL` 只控制 `generate`。DSH 读报告、给建议用的是**会话模型**，两者可以不同；做重点条目复核时建议把 DSH 会话切到 `P`。
 
 模型输出只是候选，仍会经过确定性校验和人工评审；不要把它当最终译文。
 
@@ -340,11 +404,11 @@ python3 scripts/run.py 26.4-rc-1 --max-cost 1.00  # 生成阶段硬上限；DSH 
 
 - “把 26.4-rc-1 跑到评审点”
 - “先给我看 block 族还剩什么”
-- “block 的 B 队列全接受”
+- “block 的待决条目全接受”
 - “这条改成‘凯尔希半砖’，理由写新后缀”
 - “现在能 apply 吗”
 
-> **DSH 评审边界**：可读 `diff` / `summary` / `validation` / `apply-report` / `audit-report` 并给意见；可代跑只读命令，用户明确点名后可跑护栏内的 `accept`；不可替人裁决 A、不可未经同意 apply、不可手改 CSV/JSON。**全局 Agent**：“先读 README 的 AI 批注，按第 3–5 节执行；任何写盘、apply、批量接受前先问我。” **模型**：`P`（评审）；`F`（跑命令/摘要）。
+> **DSH 评审边界**：可读 `diff` / `summary` / `validation` / `apply-report` / `audit-report` 并给意见；可代跑只读命令，用户明确点名后可跑护栏内的 `accept`；不可替人裁决待决条目、不可未经同意 apply、不可手改 CSV/JSON。**全局 Agent**：“先读 README 的 AI 批注，按第 3–5 节执行；任何写盘、apply、批量接受前先问我。” **模型**：`P`（评审）；`F`（跑命令/摘要）。
 
 项目 skill 在 `.dsh/skills/lang-update/SKILL.md`，它调用的是同一批脚本，不手写 CSV/JSON。没有 DSH 就按本文命令做，功能完全一样。
 
@@ -393,6 +457,10 @@ python3 scripts/run.py 26.4-rc-1 --max-cost 1.00  # 生成阶段硬上限；DSH 
 | `validation.json` | 校验结果 |
 | `review.csv` | 评审表（用 `review.py` 操作） |
 | `review_summary.md` | 分族摘要 |
+| `sheet.html` | 离线评审决策单（全部待决；`decide --file` 的输入来源） |
+| `term_revisions.json` | 术语修订台账（draft / approved / applied） |
+| `affected.json` | 术语修订影响面（含关系/覆盖） |
+| `rework-review.csv` | 回炉复核表（人工过一遍后 `finalize_review.py --rework`） |
 | `decisions.json` | 最终裁决 |
 | `apply-report.md` | 写入了什么、保留了什么 |
 | `audit-report.md` | 键覆盖、格式、幂等审计 |
@@ -407,8 +475,13 @@ python3 scripts/run.py <version> --dry-run       # 只打印计划；无 AI
 python3 scripts/run.py <version>                 # 到评审点；内置 LLM 生成
 python3 scripts/run.py <version> --explain       # 我在哪；DSH 可代跑
 python3 scripts/review.py summary                # 分族摘要；DSH/LLM 可读
-python3 scripts/review.py list --queue A         # 必须逐条；LLM 只建议
+python3 scripts/review.py list --pending-only    # 全部待决；LLM 只建议
 python3 scripts/review.py set|reject|accept      # 裁决；set/reject 人工，accept 需点名
+python3 scripts/review.py sheet [--open]         # 生成离线决策单（全部待决）
+python3 scripts/review.py decide --file <json>   # 应用决策单；可先加 --dry-run
+python3 scripts/review.py related --key <k>      # 相关键（跨族，只读）
+python3 scripts/rework.py runs/<v> --create --from-key <k> --old <旧> --new <新> --scope term
+python3 scripts/rework.py runs/<v> --from-json <json>  # 导入决策单里的术语草案
 python3 scripts/review.py status                  # 能否 apply；DSH 可代跑
 python3 scripts/run.py <version> --until apply   # 写主文件；人工确认
 python3 scripts/audit.py runs/<version>          # 审计；DSH 可代跑

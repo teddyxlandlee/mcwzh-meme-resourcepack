@@ -8,7 +8,7 @@ whenToUse: 用户提到 lang_update、更新语言文件、目标版本（如 26
 
 ## 先读
 
-`tools/lang_update/README.md` —— 面向使用者的完整指南：环境、三条命令、三队列、apply、模型配置、错误码。需要实现细节时读 `scripts/common.py` / `scripts/generate.py` 的 docstring。
+`tools/lang_update/README.md` —— 面向使用者的完整指南：环境、一键命令、统一待决、提示、apply、模型配置、错误码。需要实现细节时读 `scripts/common.py` / `scripts/generate.py` 的 docstring。
 
 运行前确认依赖可用：
 
@@ -27,8 +27,13 @@ python3 -c "import requests; print(requests.__version__)"
 | “把 <version> 跑到评审点” | `python scripts/run.py <version>`（默认 `--until review`，默认断点续跑） |
 | “先看差异” | `python scripts/run.py <version> --until diff` |
 | “还剩多少 / 先看哪族” | `python scripts/review.py summary` |
-| “只列必须我看的” | `python scripts/review.py list --queue A` |
+| “只列还没处理的” | `python scripts/review.py list --pending-only` |
+| “用网页评审 / 生成决策单” | `python scripts/review.py sheet [--run runs/<version>] [--open]`（全部待决；建议先看排前面），让用户导出 `sheet-decisions-<version>.json` |
+| “应用我导出的决策” | `python scripts/review.py decide --file <json>`（先 `--dry-run`；应用全部待决条目和备注；批量护栏只属于 `accept`；失败条目逐条报，不替用户改选择） |
 | “这条改成 X” | `python scripts/review.py set --key <k> --value <v> [--notes ...]` |
+| “这条和谁相关” | `python scripts/review.py related --key <k> [--old 旧] [--new 新] [--json]`（只读，按术语/关系跨族） |
+| “改术语并带出相关键” | `python scripts/rework.py runs/<v> --create --from-key <k> --old <旧> --new <新> --scope term`，再让用户 `--approve` |
+| “应用网页导出的术语草案” | `python scripts/rework.py runs/<v> --from-json <file>`（只创建 draft） |
 | “这条打回去，理由是 …” | `python scripts/review.py reject --key <k> --feedback "..."`（术语级用 `rework`） |
 | “<族> 的 KEEP 全接受” | `python scripts/review.py accept --family <family>` |
 | “撤销刚才那批批量接受” | `python scripts/review.py unaccept --family <f> --since <ISO 时间>` |
@@ -42,17 +47,18 @@ python3 -c "import requests; print(requests.__version__)"
 先读 `tools/lang_update/README.md` 每节的 **LLM/DSH** 批注；总原则：
 
 - **可评审（只读）**：`diff.json`、`review_summary.md`、`validation.json`、`apply-report.md`、`audit-report.md`。给意见、列风险，不改文件。
-- **A 队列**：只给建议、译法、证据键和风险；等用户明确点头再 `set`。
-- **B 队列**：只在用户明确说“接受某族”后跑 `accept --family`；护栏会拦下不该批的。
+- **待决条目**：只给建议、译法、证据键和风险；等用户明确点头再 `set`。
+- **按族接受**：只在用户明确说“接受某族”后跑 `accept --family`；默认只批 KEEP，MODIFY 需逐条或显式 `--include-modify`；护栏会拦下不该批的。
 - **写盘**：`apply --write`、`--until apply/ship`、`node preset_build.js` 必须先得到用户明确同意。
 - **术语回炉**：可起草 `rework.py --create` 的 old/new/keys，不能替用户 `--approve`。
+- **不会自动传播**：改单条不会重算同族其他键；需要传播时显式用 `rework.py --scope term`（关系图，跨族）或 `--scope family`（命名空间桶，弱提示），不要声称已自动回炉。
 
 模型：
 
 | 任务 | 建议 |
 |---|---|
 | 批量生成、摘要、分诊 | `deepseek-v4.1-flash` |
-| A 队列第二意见、术语、争议、apply/audit 复核 | `deepseek-v4.1-pro` |
+| 重点条目第二意见、术语、争议、apply/audit 复核 | `deepseek-v4.1-pro` |
 | 极低成本冒烟 | `qwen3.7-flash` |
 
 以上按你的 provider 实际模型替换。`LANG_UPDATE_MODEL` 只影响 `generate`；DSH 自身的评审质量取决于会话模型。**全局指令**：“先读 README 的 AI 批注，按第 3–5 节执行；任何写盘、apply、批量接受前先问我。”
@@ -60,11 +66,12 @@ python3 -c "import requests; print(requests.__version__)"
 ## 硬规则
 
 - **不手写、不手改**：`review.csv`、`decisions.json`、`candidates.jsonl`、`zh_meme.json`、`lang_sfc/add.json`、`lang_sfw/add.json` 一律由脚本写。你要改就用脚本命令。
-- **不替用户裁决 `queue=A`**：`REVIEW`、带风险 flag、低置信、带 `sfc`/`sfw` 覆盖的条目，你只能给建议 + 理由 + 证据键，等用户点头再 `set`。
-- **批量接受要护栏**：只在用户明确说“接受某族”时执行；`accept --family` 本身已内置护栏（不碰 `REVIEW`/风险/低置信/`term_revision_id`），不要绕过它去改 CSV。
+- **不替用户裁决待决条目**：`REVIEW`、带风险 flag、自评偏低（仅提示）、带 `sfc`/`sfw` 覆盖的“建议先看”条目，你只能给建议 + 理由 + 证据键，等用户点头再 `set`。
+- **confidence 不是许可**：它是模型自报/启发式常量，未校准；不要用“置信度高”劝用户跳过复核。
+- **批量接受要护栏**：只在用户明确说“接受某族”时执行；`accept --family` 本身已内置护栏（不碰 `REVIEW`/风险/格式 flag/证据不足/`term_revision_id`），不要绕过它去改 CSV。
 - **写主文件前必须确认**：`apply --write`、`node preset_build.js` 前先跑 `review.py status`，把数字给用户，得到明确同意。
 - **脚本已实现**：`run.py` / `review.py` / 各阶段脚本都存在。遇到 `STAGE_NOT_IMPLEMENTED`（通常是构建依赖缺失）时，报告“该阶段无法执行 + 当前可用到哪一步 + 降级命令”，不要伪造结果，不要手写中间文件凑数。
-- **没配模型不要假装有候选**：`generate` 无模型时默认 `offline`（全部 `REVIEW`）。这时 `queue=A` 会是 250 条；明确告诉用户“需要配置模型，或先用 `--provider heuristic` 冒烟”，不要声称已经到了 60–90 条。
+- **没配模型不要假装有候选**：`generate` 无模型时默认 `offline`（全部 `REVIEW`）。这时 250 条全是待决/建议先看；明确告诉用户“需要配置模型，或先用 `--provider heuristic` 冒烟”，不要声称已经到了 60–90 条。
 - **不要用旧流程替代**：`gen_diff.py` + `apply_patch.py` 只在用户明确要救急时用，并说明它无证据检索、无格式校验、`sfc`/`sfw` 不完整。
 - **数字必须来自文件**：任何计数引用 `runs/<version>/` 里的 `diff.json` / `progress.json` / `review_summary.md`；不要凭记忆复述 250 这类历史数字。
 - **版本不存在不要兜底**：`run.py` 返回 `VERSION_NOT_FOUND` 时，列出相近版本让用户选，绝不用 `latest` 代替。

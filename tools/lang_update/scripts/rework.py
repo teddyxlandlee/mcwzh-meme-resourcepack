@@ -3,6 +3,9 @@
 
     python scripts/rework.py runs/26.4-rc-1 --list
     python scripts/rework.py runs/26.4-rc-1 --create --old 红石 --new 赤石 --scope global
+    python scripts/rework.py runs/26.4-rc-1 --create --from-key entity.minecraft.frostbite \
+        --old 冻尸 --new 霜咬 --scope term
+    python scripts/rework.py runs/26.4-rc-1 --from-json rework-....json
     python scripts/rework.py runs/26.4-rc-1 --approve TR-2026-12-001 --by alice
     python scripts/rework.py runs/26.4-rc-1 --revision TR-2026-12-001
 
@@ -16,6 +19,7 @@ from __future__ import annotations
 import argparse
 import csv
 import io
+import json
 import re
 from collections import Counter
 from datetime import datetime
@@ -30,12 +34,14 @@ from common import (
     cli,
     ensure_tool_dependencies,
     ensure_vanilla,
+    family_of,
     load_main,
     load_progress,
     mapped_value,
     now_iso,
     pretty_relative,
     read_json,
+    read_review,
     read_text,
     require_run_dir,
     save_progress,
@@ -45,6 +51,7 @@ from common import (
     write_json_atomic,
     write_text_atomic,
 )
+from related import build_corpus, related_for
 from validate import (
     check_format_codes,
     check_newlines,
@@ -169,26 +176,47 @@ def approve_revision(run_dir: Path, revision_id: str, approved_by: str) -> dict[
 
 
 def _affected_keys(
-    revision: dict[str, Any], main: dict[str, str]
+    revision: dict[str, Any], main: dict[str, str], run_dir: Path
 ) -> dict[str, list[str]]:
     old = str(revision.get("old_term") or "")
     new = str(revision.get("new_term") or "")
     scope = str(revision.get("scope") or "global")
     explicit = [str(k) for k in revision.get("keys") or [] if k]
 
-    exact = sorted(key for key, value in main.items() if old and old in value)
+    corpus = build_corpus(
+        run_dir, main=main, rows=read_review(run_dir / "review.csv")
+    )
+    values: dict[str, str] = {}
+    for key, entry in corpus.entries.items():
+        value = entry.get("current") or entry.get("proposed") or ""
+        if value:
+            values[key] = value
+
+    exact = sorted(key for key, value in values.items() if old and old in value)
     slug: set[str] = set()
-    if old and any(old in key for key in main):
-        slug.update(key for key in main if old in key)
-    if new and any(new in key for key in main):
-        slug.update(key for key in main if new in key)
-    slug.update(key for key in explicit if key in main)
+    if old:
+        slug.update(key for key in corpus.entries if old in key)
+    if new:
+        slug.update(key for key in corpus.entries if new in key)
+    slug.update(key for key in explicit if key in corpus.entries)
+
     if scope == "family":
-        families = {key.split(".", 1)[0] for key in explicit}
+        # Alias-aware family (advancement -> advancements, realms -> mco).
+        families = {family_of(key) for key in explicit}
         if families:
             slug.update(
-                key for key in main if key.split(".", 1)[0] in families
+                key for key in corpus.entries if family_of(key) in families
             )
+    elif scope == "term":
+        # Term propagation follows key tokens / English tokens / values, not
+        # the namespace bucket.  New (not-yet-applied) keys are included so
+        # the review round can act on them too.
+        for key in explicit:
+            for item in related_for(
+                corpus, key, old_term=old, new_term=new, limit=100
+            ):
+                slug.add(item["key"])
+
     slug -= set(exact)
     return {"exact_value": exact, "key_slug": sorted(slug)}
 
@@ -214,7 +242,11 @@ def compute_affected(
     main = load_main()
     old = str(revision.get("old_term") or "")
     new = str(revision.get("new_term") or "")
-    groups = _affected_keys(revision, main)
+    groups = _affected_keys(revision, main, run_dir)
+    review_rows = {
+        str(row.get("key")): row
+        for row in read_review(run_dir / "review.csv")
+    }
     sfc_map = revision.get("sfc_map") or {}
     sfw_map = revision.get("sfw_map") or {}
 
@@ -224,7 +256,10 @@ def compute_affected(
         ("key_slug", groups["key_slug"]),
     ):
         for key in keys:
+            review_row = review_rows.get(key)
             current = main.get(key)
+            if current is None and review_row is not None:
+                current = review_row.get("proposed") or review_row.get("zh_cn") or ""
             if current is None:
                 continue
             if match == "exact_value":
@@ -389,7 +424,7 @@ def validate_rework(
                 f"{revision.get('id')}: round/max_rounds 不是整数",
             )
         if status in {"approved", "applied"}:
-            groups = _affected_keys(revision, main)
+            groups = _affected_keys(revision, main, run_dir)
             affected = read_json(run_dir / "affected.json", default={}) or {}
             recorded = {
                 str(item.get("key"))
@@ -484,6 +519,16 @@ def main() -> int:
         "--scope", default="global", choices=["entry", "family", "term", "global"]
     )
     parser.add_argument("--keys", default="", help="逗号分隔的 key 列表")
+    parser.add_argument(
+        "--from-key",
+        default=None,
+        help="以该 key 为种子；配合 --scope term 自动扩展相关键",
+    )
+    parser.add_argument(
+        "--from-json",
+        default=None,
+        help="从决策单导出的术语修订草案 JSON 创建 draft",
+    )
     parser.add_argument("--rationale", default="")
     parser.add_argument("--supplement", default="")
     parser.add_argument("--approve", default=None, help="revision id")
@@ -496,6 +541,8 @@ def main() -> int:
     run_dir = require_run_dir(args.run)
     target = version_from_run_dir(run_dir)
     keys = [k.strip() for k in args.keys.split(",") if k.strip()]
+    if args.from_key:
+        keys = [args.from_key, *[key for key in keys if key != args.from_key]]
 
     if args.list:
         ledger = load_ledger(run_dir)
@@ -507,6 +554,50 @@ def main() -> int:
                 f"{revision.get('old_term')} → {revision.get('new_term')}  "
                 f"scope={revision.get('scope')}  affected={len(revision.get('affected_keys') or [])}"
             )
+        return ExitCode.OK
+
+    if args.from_json:
+        try:
+            draft = json.loads(Path(args.from_json).expanduser().read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise CliError(
+                f"修订草案不是合法 JSON：{exc}",
+                ExitCode.ERROR,
+                code="DECISIONS_INVALID",
+            ) from exc
+        if not isinstance(draft, dict):
+            raise CliError(
+                "修订草案顶层必须是对象",
+                ExitCode.ERROR,
+                code="DECISIONS_INVALID",
+            )
+        draft_version = str(draft.get("version") or "").strip()
+        if draft_version and draft_version != target:
+            raise CliError(
+                f"修订草案属于 {draft_version}，当前运行是 {target}",
+                ExitCode.ERROR,
+                code="VERSION_MISMATCH",
+            )
+        draft_keys = [
+            str(key).strip()
+            for key in (draft.get("keys") or [])
+            if str(key).strip()
+        ]
+        revision = create_revision(
+            run_dir,
+            old_term=str(draft.get("old") or ""),
+            new_term=str(draft.get("new") or ""),
+            scope=str(draft.get("scope") or "term"),
+            keys=draft_keys,
+            rationale=str(draft.get("rationale") or "从决策单导出"),
+            supplement="",
+            sfc_map={},
+            sfw_map={},
+        )
+        print(
+            f"已创建 {revision['id']}（draft）。下一步："
+            f"python scripts/rework.py runs/{target} --approve {revision['id']} --by <name>"
+        )
         return ExitCode.OK
 
     if args.create:

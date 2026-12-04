@@ -134,7 +134,7 @@ def finalize(
             ExitCode.VALIDATION_ERROR,
             code="VALIDATION_ERROR",
             detail="\n".join(errors[:10]),
-            next_command="python scripts/review.py list --queue A",
+            next_command="python scripts/review.py list --pending-only",
         )
 
     if include_rework:
@@ -150,7 +150,7 @@ def finalize(
                     f"rework-review.csv 还有 {len(pending_rework)} 条 pending",
                     ExitCode.PENDING_REVIEW,
                     code="REWORK_INCOMPLETE",
-                    next_command="python scripts/review.py list --queue A",
+                    next_command="python scripts/review.py list --pending-only",
                 )
             for row in rework_rows:
                 if (row.get("decision") or "") not in {"accepted", "edited"}:

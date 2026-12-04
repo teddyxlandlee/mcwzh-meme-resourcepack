@@ -159,7 +159,7 @@ def explain(version: str | None) -> None:
     pending, rework = _pending_counts(run_dir)
     if pending or rework:
         print(f"待裁决    pending {pending} / rework {rework}")
-        print("下一步    python scripts/review.py list --queue A")
+        print("下一步    python scripts/review.py list --pending-only")
         return
 
     states = {stage: ((progress.get("stages") or {}).get(stage) or {}).get("state") for stage in STAGES}
@@ -301,7 +301,7 @@ def main() -> int:
                     f"✘ PENDING_REVIEW: 还有 pending {pending} / rework {rework}",
                     file=sys.stderr,
                 )
-                print("  下一步    python scripts/review.py list --queue A", file=sys.stderr)
+                print("  下一步    python scripts/review.py list --pending-only", file=sys.stderr)
                 return ExitCode.PENDING_REVIEW
             progress = load_progress(run_dir, version)
             if args.resume and _stage_fresh(run_dir, progress, "finalize"):
