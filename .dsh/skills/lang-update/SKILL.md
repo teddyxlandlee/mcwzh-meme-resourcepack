@@ -37,6 +37,26 @@ python3 -c "import requests; print(requests.__version__)"
 | “卡住了” | `python scripts/run.py <version> --explain` |
 | “只想先看差异 / 没配模型” | `python scripts/run.py <version> --until diff`，或 `--provider heuristic` |
 
+## 评审边界与模型
+
+先读 `tools/lang_update/README.md` 每节的 **LLM/DSH** 批注；总原则：
+
+- **可评审（只读）**：`diff.json`、`review_summary.md`、`validation.json`、`apply-report.md`、`audit-report.md`。给意见、列风险，不改文件。
+- **A 队列**：只给建议、译法、证据键和风险；等用户明确点头再 `set`。
+- **B 队列**：只在用户明确说“接受某族”后跑 `accept --family`；护栏会拦下不该批的。
+- **写盘**：`apply --write`、`--until apply/ship`、`node preset_build.js` 必须先得到用户明确同意。
+- **术语回炉**：可起草 `rework.py --create` 的 old/new/keys，不能替用户 `--approve`。
+
+模型：
+
+| 任务 | 建议 |
+|---|---|
+| 批量生成、摘要、分诊 | `deepseek-v4.1-flash` |
+| A 队列第二意见、术语、争议、apply/audit 复核 | `deepseek-v4.1-pro` |
+| 极低成本冒烟 | `qwen3.7-flash` |
+
+以上按你的 provider 实际模型替换。`LANG_UPDATE_MODEL` 只影响 `generate`；DSH 自身的评审质量取决于会话模型。**全局指令**：“先读 README 的 AI 批注，按第 3–5 节执行；任何写盘、apply、批量接受前先问我。”
+
 ## 硬规则
 
 - **不手写、不手改**：`review.csv`、`decisions.json`、`candidates.jsonl`、`zh_meme.json`、`lang_sfc/add.json`、`lang_sfw/add.json` 一律由脚本写。你要改就用脚本命令。
