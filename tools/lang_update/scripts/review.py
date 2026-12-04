@@ -694,9 +694,15 @@ def cmd_related(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(items, ensure_ascii=False, indent=2))
         return ExitCode.OK
-    print(f"{args.key} 的相关键：{len(items)} 条（只读建议，不会自动改）")
+    shown = len(items)
+    more = "（可能还有更多，加 --limit 查看）" if shown >= args.limit else ""
+    print(
+        f"{args.key} 的相关键：{shown} 条{more}（只读建议，不会自动改）"
+    )
+    if not items:
+        print("  没有找到：它可能没有跨族术语/词根关系。")
     for item in items:
-        reason = ", ".join(item["relations"])
+        reason = ", ".join(item.get("relations_text") or item["relations"])
         value = item.get("zh_cn") or item.get("current") or ""
         print(f"- {item['key']}  [{item['family']}]  关系：{reason}")
         if item.get("en_us") or value:
@@ -710,7 +716,7 @@ def _format_row(row: dict[str, str]) -> str:
     return (
         f"[{row.get('family')}] {row['key']}\n"
         f"  status={row.get('status')} decision={row.get('decision')} "
-        f"confidence={row.get('confidence') or '—'} flags={row.get('flags') or '—'}\n"
+        f"模型自评={row.get('confidence') or '—'} flags={row.get('flags') or '—'}\n"
         f"  en_us={row.get('en_us') or '—'}\n"
         f"  zh_cn={row.get('zh_cn') or '—'}\n"
         f"  proposed={proposed}"
@@ -724,8 +730,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     selected = [
         row
         for row in rows
-        if (not args.queue or row.get("queue") == args.queue)
-        and (not args.family or row.get("family") == args.family)
+        if (not args.family or row.get("family") == args.family)
         and (
             not args.pending_only
             or (row.get("decision") or "pending") in {"pending", "rework"}
@@ -737,7 +742,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(selected, ensure_ascii=False, indent=2))
         return ExitCode.OK
-    label = f"queue={args.queue}" if args.queue else "全部"
+    label = "全部"
     shown = f"（显示 {len(selected)} 条）" if args.limit else ""
     print(f"{run_dir.name}：{label} 共 {total} 条{shown}")
     for row in selected:
@@ -1420,7 +1425,6 @@ def build_parser() -> argparse.ArgumentParser:
     summary.set_defaults(func=cmd_summary)
 
     listing = subparsers.add_parser("list", parents=[common], help="列出条目")
-    listing.add_argument("--queue", choices=list(REVIEW_QUEUES))
     listing.add_argument("--family")
     listing.add_argument("--pending-only", action="store_true")
     listing.add_argument("--limit", type=int, default=0)

@@ -6,6 +6,7 @@
     python scripts/run.py 26.4-rc-1 --until apply   # refuses if pending > 0
     python scripts/run.py 26.4-rc-1 --until ship    # apply + node preset_build.js
     python scripts/run.py 26.4-rc-1 --explain
+    python scripts/run.py 26.4-rc-1 --rollback-to generate --yes
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import sys
 from pathlib import Path
 
 from common import (
+    LLM_CACHE,
     REPO_ROOT,
     SCRIPTS_DIR,
     CliError,
@@ -40,6 +42,94 @@ from common import (
     version_from_run_dir,
     write_json_atomic,
 )
+
+STAGE_COMMANDS = {
+    "generate": "python scripts/generate.py runs/{version}",
+    "validate": "python scripts/validate.py runs/{version}",
+    "review": "python scripts/review.py build runs/{version}",
+}
+
+
+ROLLBACK_PATTERNS = {
+    "generate": ["candidates.jsonl"],
+    "validate": ["validation.json"],
+    "review": [
+        "review.csv",
+        "review_summary.json",
+        "review_summary.md",
+        "sheet.html",
+        "sheet-*.html",
+        "sheet-*.png",
+        "review.csv.*",
+    ],
+}
+DOWNSTREAM_ARTIFACTS = [
+    "decisions.json",
+    "apply-report.md",
+    "audit-report.md",
+    "affected.json",
+    "term_revisions.json",
+    "rework-review.csv",
+    "rework-*.json",
+]
+
+
+def rollback(version: str, to: str, *, yes: bool) -> int:
+    """Remove artifacts from ``to`` and later, then mark those stages pending.
+
+    Only stages up to ``review`` are allowed: rolling back ``apply`` would need
+    to revert the main language file, which this command deliberately does not
+    guess.
+    """
+
+    run_dir = require_run_dir(version)
+    names = list(STAGES)
+    start = names.index(to)
+    targets: list[Path] = []
+    for stage in names[start:]:
+        for pattern in ROLLBACK_PATTERNS.get(stage, []):
+            targets.extend(run_dir.glob(pattern))
+    for pattern in DOWNSTREAM_ARTIFACTS:
+        targets.extend(run_dir.glob(pattern))
+    targets = sorted({path for path in targets if path.is_file()})
+    cache_files: list[Path] = []
+    if start <= names.index("generate"):
+        for path in LLM_CACHE.glob("*/*.json"):
+            data = read_json(path, default=None)
+            if isinstance(data, dict) and str(data.get("target") or "") == version:
+                cache_files.append(path)
+
+    print(f"回滚 {version} 到 {to} 之前（{to} 及之后都会失效）")
+    for path in targets:
+        print(f"  删除 {pretty_relative(path)}")
+    for path in cache_files:
+        print(f"  删除 {pretty_relative(path)}")
+    if not targets and not cache_files:
+        print("  没有需要删除的产物")
+    if not yes:
+        print("dry-run：未删除任何文件；确认后加 --yes。")
+        return ExitCode.OK
+
+    for path in targets:
+        path.unlink(missing_ok=True)
+    for path in cache_files:
+        path.unlink(missing_ok=True)
+    progress = load_progress(run_dir, version)
+    for stage in names[start:]:
+        (progress.get("stages") or {}).pop(stage, None)
+    progress["last_rollback"] = {
+        "at": __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds"),
+        "to": to,
+        "removed_stages": names[start:],
+    }
+    save_progress(run_dir, progress)
+    print(f"✔ 已回滚：{len(targets)} 个产物、{len(cache_files)} 个缓存")
+    command = STAGE_COMMANDS.get(to, "python scripts/run.py {version}").format(
+        version=version
+    )
+    print(f"  下一步    {command}")
+    return ExitCode.OK
+
 
 UNTIL_STAGES = {
     "diff": ["prepare", "diff"],
@@ -207,6 +297,17 @@ def main() -> int:
     )
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不写盘")
     parser.add_argument("--explain", action="store_true", help="解读当前进度与下一步")
+    parser.add_argument(
+        "--rollback-to",
+        choices=["generate", "validate", "review"],
+        default=None,
+        help="回滚到某阶段之前：删除该阶段及之后的产物（默认 dry-run）",
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="配合 --rollback-to 实际执行删除",
+    )
     parser.add_argument("--max-cost", type=float, default=None, help="生成阶段硬成本上限（USD）")
     parser.add_argument("--base", default=None, help="基线版本（默认自动取上一个 release）")
     parser.add_argument(
@@ -222,9 +323,18 @@ def main() -> int:
         help="导入外部 candidates JSONL（DSH workflow / 手工）",
     )
     parser.add_argument("--no-cache", action="store_true", help="忽略 LLM 批次缓存")
+    parser.add_argument(
+        "--retries", type=int, default=None, help="单批失败重试次数（默认取配置/3）"
+    )
     args = parser.parse_args()
 
     ensure_tool_dependencies()
+    if args.rollback_to:
+        if not args.version:
+            parser.error("--rollback-to 需要 <version>")
+        return rollback(
+            validate_version_name(args.version), args.rollback_to, yes=args.yes
+        )
     if args.explain:
         explain(args.version)
         return ExitCode.OK
@@ -285,6 +395,8 @@ def main() -> int:
                 script_args += ["--from-jsonl", args.candidates_from]
             if args.no_cache:
                 script_args += ["--no-cache"]
+            if args.retries is not None:
+                script_args += ["--retries", str(args.retries)]
             _run_script("generate.py", script_args)
         elif stage == "validate":
             code = _run_script("validate.py", [run_arg, "--candidates"], allow=(ExitCode.VALIDATION_ERROR,))

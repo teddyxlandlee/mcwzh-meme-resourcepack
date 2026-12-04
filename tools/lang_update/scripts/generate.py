@@ -1036,6 +1036,8 @@ def generate(
     calls = 0
     total_cost = 0.0
     done = 0
+    failed_batches: list[str] = []
+    failed_keys = 0
     # ``progress.cost_usd`` is cumulative across reruns; ``total_cost`` below
     # only counts calls made in *this* invocation (cache hits are free).
     base_cost = float(progress.get("cost_usd") or 0)
@@ -1152,6 +1154,8 @@ def generate(
                             )
                             time.sleep(delay)
                 if last_error is not None:
+                    failed_batches.append(batch_id)
+                    failed_keys += len(batch_entries)
                     print(
                         f"  ! 批次 {batch_id} 重试 {retries} 次仍失败，"
                         f"{len(batch_entries)} 条全部落 REVIEW：{last_error}",
@@ -1222,10 +1226,20 @@ def generate(
         "skip": status_counts.get("SKIP", 0),
         "cost_usd": round(total_cost, 8),
         "estimated_cost_usd": round(estimated, 6),
+        "failed_batches": len(failed_batches),
+        "failed_keys": failed_keys,
     }
     progress["cost_usd"] = round(base_cost + total_cost, 8)
     mark_stage(run_dir, progress, "generate", "done", stats=stats, cost_usd=stats["cost_usd"])
     save_progress(run_dir, progress)
+    if failed_batches:
+        print(
+            f"  ! 注意：{len(failed_batches)} 个批次重试后仍失败，"
+            f"{failed_keys} 条已落 REVIEW（flags=model_batch_failed）。"
+            f"可先修复网络/模型后重跑：python scripts/generate.py runs/{target}",
+            file=sys.stderr,
+            flush=True,
+        )
     return stats
 
 
@@ -1298,6 +1312,11 @@ def main() -> int:
             f"KEEP {stats.get('keep', 0)} / MODIFY {stats.get('modify', 0)} / "
             f"REVIEW {stats['review']} / SKIP {stats.get('skip', 0)} / "
             f"缓存命中 {stats['cache_hits']} / 成本 ${stats['cost_usd']:.4f}"
+            + (
+                f" / 失败批次 {stats.get('failed_batches', 0)}"
+                if stats.get("failed_batches")
+                else ""
+            )
         ),
         f"python scripts/validate.py runs/{target}",
     )

@@ -119,6 +119,15 @@ python3 scripts/review.py decide --file ~/Downloads/sheet-decisions-26.4-rc-1.js
 python3 scripts/run.py 26.4-rc-1 --explain  # DSH 可代跑
 ```
 
+想回滚到某个阶段之前（只支持 `generate` / `validate` / `review`，不会动主文件）：
+
+```bash
+python3 scripts/run.py 26.4-rc-1 --rollback-to generate          # dry-run，只列要删什么
+python3 scripts/run.py 26.4-rc-1 --rollback-to generate --yes    # 执行
+```
+
+回滚会删除目标阶段及之后的产物（含对应的 `cache/llm` 缓存），把 `progress` 中的阶段移除；`prepare/diff/retrieve` 保留。
+
 ---
 
 ## 4. 评审：所有条目一视同仁
@@ -217,9 +226,11 @@ python3 scripts/review.py sheet --open     # 生成并用浏览器打开
 ```
 
 - 列出**全部**待决条目；建议先看的排在最前，但不隐藏任何行。
-- 按建议预选（有候选选候选，否则官方）；按族筛选、搜索、批量「当前筛选全用官方/候选」。
+- 按建议预选（有候选选候选，否则官方）；按族筛选、搜索、批量「当前筛选全用官方/候选」；可勾选「只看建议先看」。
+- 筛选只影响浏览；导出默认全部待决，勾选「只导出当前筛选」才会按族/搜索/「只看建议先看」收窄。
 - 每行可写备注；备注写入 `notes`，选「拒绝」时写入 `feedback`。
 - 每行有「确认」/「撤销」：确认 = 已复核（即使沿用建议值），撤销 = 恢复建议值并清备注。页头「已确认」= 改过或点过确认的行数。
+- `confidence` 显示为「模型自评（未校准）」，只作排序/参考，不是质量保证；「建议先看」的原因会翻译成中文。
 - 每行可展开「相关键 N」：列出跨族相关键及关系；**勾选**决定是否写入 `rework-*.json` 草案（不勾选只是参考），填旧/新术语即可导出。
 - 「回炉」条目只读，先用 `rework.py` 处理。
 - 点「导出决策 JSON」会下载 `sheet-decisions-<version>.json`；这是**输入清单**，不是 `runs/<version>/decisions.json`。

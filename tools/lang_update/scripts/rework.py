@@ -563,13 +563,13 @@ def main() -> int:
             raise CliError(
                 f"修订草案不是合法 JSON：{exc}",
                 ExitCode.ERROR,
-                code="DECISIONS_INVALID",
+                code="REWORK_DRAFT_INVALID",
             ) from exc
         if not isinstance(draft, dict):
             raise CliError(
                 "修订草案顶层必须是对象",
                 ExitCode.ERROR,
-                code="DECISIONS_INVALID",
+                code="REWORK_DRAFT_INVALID",
             )
         draft_version = str(draft.get("version") or "").strip()
         if draft_version and draft_version != target:

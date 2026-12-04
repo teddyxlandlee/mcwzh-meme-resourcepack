@@ -40,6 +40,7 @@ python3 -c "import requests; print(requests.__version__)"
 | “能 apply 了吗” | `python scripts/review.py status` |
 | “收尾 / 应用” | `python scripts/run.py <version> --until apply`（用户明确同意后才可加 `--until ship`） |
 | “卡住了” | `python scripts/run.py <version> --explain` |
+| “回滚到 generate 之前” | `python scripts/run.py <version> --rollback-to generate`（先 dry-run，确认后加 `--yes`） |
 | “只想先看差异 / 没配模型” | `python scripts/run.py <version> --until diff`，或 `--provider heuristic` |
 
 ## 评审边界与模型

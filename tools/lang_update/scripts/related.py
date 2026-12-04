@@ -145,6 +145,23 @@ GENERIC_EN = STOPWORDS | frozenset(
     }
 )
 
+RELATION_LABELS = {
+    "value": "值含术语",
+    "key_token": "key 词",
+    "en_token": "英文词",
+    "same_base": "同基名",
+    "same_suffix": "同后缀",
+    "head_word": "英文首词",
+    "neighbor": "证据邻居",
+}
+
+
+def relation_label(reason: str) -> str:
+    kind, _, value = reason.partition(":")
+    label = RELATION_LABELS.get(kind, kind)
+    return f"{label} {value}".strip()
+
+
 RELATION_WEIGHT = {
     "value": 8,
     "key_token": 6,
@@ -356,7 +373,11 @@ def related_for(
                 "en_us": other_entry.get("en_us") or "",
                 "zh_cn": other_entry.get("zh_cn") or "",
                 "current": other_entry.get("current") or "",
+                "source": other_entry.get("source") or "main",
                 "relations": sorted(other_reasons),
+                "relations_text": [
+                    relation_label(reason) for reason in sorted(other_reasons)
+                ],
                 "score": score,
             }
         )
