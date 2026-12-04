@@ -16,3 +16,6 @@
 /exports/
 *.local.json
 *.local.csv
+
+__pycache__/
+*.pyc

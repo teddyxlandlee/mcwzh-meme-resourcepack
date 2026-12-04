@@ -166,6 +166,8 @@ model:    deepseek/deepseek-v4.1-flash-1017
 
 ### 7.3 批量生成用脚本，不用 agent
 
+> 实现状态：`scripts/generate.py` 已支持 OpenAI 兼容 `/chat/completions`；配置优先级为 CLI `--base-url/--api-key/--model` → `LANG_UPDATE_*` 环境变量 → `config.local.json`。批次缓存键含 `version + family + keys + prompt_version + model`，重跑不重复计费；`--max-cost` 是硬上限，`--from-jsonl` 可导入 DSH workflow 产物。
+
 推荐：
 
 ```python

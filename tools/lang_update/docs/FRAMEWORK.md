@@ -7,6 +7,7 @@
 
 配套文档：
 
+- [QUICKSTART.md](./QUICKSTART.md)：三条命令、三队列、断点续跑、错误码（**人类入口，先读这个**）。
 - [TLDR.md](./TLDR.md)：一页版：形态、当前进度、下一步、必知事项。
 - [STYLE_PLAYBOOK.md](./STYLE_PLAYBOOK.md)：从历史数据总结出的风格、术语与决策矩阵。
 - [MODEL_ROUTING.md](./MODEL_ROUTING.md)：低成本/高性价比模型调研与路由建议。
@@ -147,9 +148,19 @@ Minecraft 的 `assetIndex` 编号对应一个**版本区间**，不是单个版�
 
 ### 3.1 建议的命令接口
 
-> 以下脚本**尚未实现**，是下一阶段的目标接口；当前仍可用 `scripts/gen_diff.py` / `scripts/apply_patch.py` 过渡。所有命令都应在 `tools/lang_update` 下执行。
+> 以下脚本已实现（2026-12-04）；旧的 `scripts/gen_diff.py` / `scripts/apply_patch.py` 保留为过渡。所有命令都应在 `tools/lang_update` 下执行。
 
 ```bash
+# 0) 一条命令版（推荐）：抓取 → 差异 → 证据 → 生成 → 校验 → 摘要，停在评审点
+#    默认 --resume；中断后重跑同一条命令不重复计费
+python scripts/run.py 26.4-rc-1
+
+# 0b) 评审：看摘要、按队列处理（批量接受的护栏见 QUICKSTART.md 3.1）
+python scripts/review.py summary
+python scripts/review.py accept --family block
+
+# 以下为分步版（调试、CI、或某阶段失败时手工重跑）
+
 # 1) 冻结输入并构建语料
 python scripts/prepare.py 26.4-rc-1
 
@@ -163,7 +174,7 @@ python scripts/generate.py runs/26.4-rc-1 --model deepseek-v4.1-flash
 # 4) 校验
 python scripts/validate.py runs/26.4-rc-1
 
-# 5) 人工编辑 runs/26.4-rc-1/review.csv 后，落 decisions
+# 5) 评审（review.py 三队列，或直接编辑 review.csv）后，落 decisions
 python scripts/finalize_review.py runs/26.4-rc-1
 
 # 6) 应用并重建 sfc/sfw
@@ -213,6 +224,22 @@ python scripts/audit.py runs/26.4-rc-1 --rework
 - 回炉不是“重跑整批”，只处理影响面 + 人指定的额外 key；未受影响的条目不应被无谓改写。
 
 
+### 3.3 人类接口：一键入口、三队列与断点续跑
+
+> 规范性细节在 [QUICKSTART.md](./QUICKSTART.md)；这里只写契约，避免两处漂移。
+
+- **一键入口**：`scripts/run.py <version> [--until diff|review|apply|ship] [--resume|--no-resume] [--dry-run] [--max-cost N] [--explain]`。依赖缺失/阶段无法执行时返回退出码 6（`STAGE_NOT_IMPLEMENTED`），打印“当前可用到哪一步 + 一条降级命令”，不得静默跳过。
+- **断点续跑**：`runs/<version>/progress.json` 记录阶段与批次状态；生成批次的缓存键为 `hash(version, family, keys, prompt_version, model)`，命中即跳过；响应存 `cache/llm/`。写盘一律“临时文件 + rename”。
+- **三队列**：`review.csv` 增加 `queue` 列（`A` 逐条 / `B` 按族批量 / `C` 抽检）。A = 全部 `REVIEW` + 带风险或格式 flag 或低置信的 `MODIFY`；B = 高置信、无 flag、校验通过的 `MODIFY` + 全部 `KEEP`；C = 每族 10–20% 的已接受条目。
+- **批量接受护栏**：不得覆盖 `REVIEW` / `SKIP` / 任何 `risk_flags` / 未解释的 `WARN` 或 `ERROR` / 置信 < 0.85 / 证据 < 2 / 带 `term_revision_id` / `sfc_value`、`sfw_value` 非空的条目；只改被选中的行；幂等；`reviewer` 记 `bulk:<family>`，`notes` 记批次时间戳；可用 `review.py unaccept --family <f> --since <ts>` 只回滚该批。
+- **退出码**：`0` 成功；`2` 有 `pending`；`3` 版本不存在；`4` 校验 `ERROR`；`5` 超预算；`6` 阶段未实现或依赖缺失；`7` 缺 base 快照（`changed_zh` 只能 `unknown`）。
+- **对话驱动**：项目 skill `.dsh/skills/lang-update/` 只做“人话 → 上述命令”，不承载业务逻辑，也不得代替人裁决 `REVIEW`。
+- **实现备注（与上文契约的差异，均为有意为之）**：
+  - `generate.py` 在无模型配置时进入 `offline`（全 REVIEW），也支持 `heuristic`（只做 block 后缀模板）和 `--from-jsonl`（DSH workflow 导入）。
+  - `queue=C` 的抽检条目在 `review.py build` 时确定性抽样并自动记为 `accepted`（`reviewer=sample:<family>`），只记录、不阻塞。
+  - `apply` 对未受本次 decisions 影响的覆盖层条目**原样保留**；只重建受影响键，并在报告里分 `curated` / `legacy` 计数。严格“从 filters 全量重建”会丢掉 600+ 条历史 curated 覆盖，故不采用。
+  - `PLACEHOLDER_ORDER` 在显式编号且绑定一致时降为 `WARN`（人工确认），避免把 `commands.spreadplayers.*` 这类合法重排误报成 `ERROR`。
+
 ---
 
 ## 4. 数据契约
@@ -224,6 +251,8 @@ tools/lang_update/
   README.md
   requirements.txt
   docs/
+    QUICKSTART.md
+    TLDR.md
     FRAMEWORK.md
     STYLE_PLAYBOOK.md
     MODEL_ROUTING.md
@@ -236,11 +265,13 @@ tools/lang_update/
     gen_diff.py
     apply_patch.py
     filter_enus_nonexist.py
-    # 以下为目标接口（尚未实现）
+    common.py               # 路径/IO/版本抓取/进度/CSV 契约
+    run.py                  # 一键入口：串阶段、断点续跑、预算上限
+    review.py               # 三队列、批量接受、摘要
     prepare.py
     diff.py
     retrieve.py
-    generate.py
+    generate.py             # OpenAI 兼容 / offline / heuristic；批次缓存
     validate.py
     finalize_review.py
     apply.py
@@ -258,11 +289,13 @@ tools/lang_update/
   runs/
     26.4-rc-1/
       manifest.json          # 版本、哈希、模型、prompt、时间
+      progress.json          # 阶段/批次状态，断点续跑与成本累计
       diff.json              # 五类差异
       neighbors.jsonl        # 每个新键的历史证据
       candidates.jsonl       # LLM 候选
       validation.json        # 确定性校验结果
-      review.csv             # 人工评审表（可编辑）
+      review.csv             # 人工评审表（可编辑；queue 列区分 A/B/C）
+      review_summary.md      # 分族摘要：逐条/批量/抽检、校验与术语命中
       feedback.jsonl         # 人工自然语言反馈（原始）
       parsed_feedback.jsonl  # 解析后的意图 + 人工确认
       affected.json          # 术语修订/打回的影响面
@@ -279,6 +312,8 @@ tools/lang_update/
         en_us.json
         zh_cn.json
         meta.json
+    llm/                     # 生成批次的响应缓存（按键名集合 + prompt + model 去重）
+      <model>/<batch_key>.json
 ```
 
 `data/` 保存只读语料快照（`data/26.3/` 是当前文档引用的历史样本），与 `state/`、`workspace/`、`runs/`、`cache/` 一样属于本地产物，已加入 `.gitignore`。
@@ -406,13 +441,15 @@ tools/lang_update/
 列固定，人主要改 `decision`、`final_zh_meme`、`sfc_value`、`sfw_value`、`feedback`、`reviewer`、`notes`：
 
 ```csv
-key,family,en_us,zh_cn,proposed,status,decision,final_zh_meme,sfc_value,sfw_value,confidence,flags,feedback,term_revision_id,reviewer,notes
-block.minecraft.calcite_slab,block,Calcite Slab,方解石台阶,凯尔希半砖,MODIFY,accepted,凯尔希半砖,,,0.92,,,,,
-entity.minecraft.frostbite,entity,Frostbite,冻尸,,REVIEW,pending,,,,0.4,"entity_name,one_off",,,,
+key,family,en_us,zh_cn,proposed,status,queue,decision,final_zh_meme,sfc_value,sfw_value,confidence,flags,feedback,term_revision_id,reviewer,notes
+block.minecraft.calcite_slab,block,Calcite Slab,方解石台阶,凯尔希半砖,MODIFY,B,accepted,凯尔希半砖,,,0.92,,,,bulk:block,批量接受 2026-12-04T15:00:00+08:00
+entity.minecraft.frostbite,entity,Frostbite,冻尸,,REVIEW,A,pending,,,,0.4,"entity_name,one_off",,,,
 ```
 
 约定：
 
+- `queue`：`A`（必须逐条）、`B`（可按族批量）、`C`（抽检）。由 `run.py`/`review.py` 判定，人不手改；规则与护栏见 §3.3 和 [QUICKSTART.md](./QUICKSTART.md) 3.1。
+- 批量接受只会把 `B` 队列条目写成 `accepted`，`reviewer` 记 `bulk:<family>`，`notes` 记批次时间戳；撤销用 `review.py unaccept --family <f> --since <ts>`，不要手工批量改回。
 - `decision`：`accepted | edited | rejected | rework | pending`；`rework` 表示“打回重做”，进入回炉队列，不直接写 `decisions.json`。
 - `final_zh_meme`：`accepted` 时可留空（取 `proposed`）；`edited` 时必填；`rejected` / `rework` 时留空。
 - `sfc_value` / `sfw_value`：可选。非空时作为该 key 的显式覆盖，优先于 `filters.json` 的全局替换；`sfc`、`sfw` 可以同时存在。
@@ -618,16 +655,16 @@ key,en_us,zh_cn,current,proposed,sfc_value,sfw_value,action,decision,reviewer,no
 | 闸门 | 时机 | 人要看什么 | 不通过会怎样 |
 |---|---|---|---|
 | G1 分诊 | 候选生成前/后 | 所有 `REVIEW`；按族抽 10% 的 `KEEP` | 该键不进入生成或留在 REVIEW |
-| G2 候选 | 候选生成后 | 所有 `MODIFY` 的最终值、理由、证据键 | 改为 `KEEP` 或重写 |
+| G2 候选 | 候选生成后 | `A` 队列逐条（`REVIEW` + 风险/低置信 `MODIFY`）；`B` 队列看族摘要后一键；`C` 队列抽检 | 打回 `REVIEW`、改 `KEEP` 或 `rework` |
 | G2R 回炉 | 影响面生成后 | 解析后的意图是否确认；`affected` 是否完整；`sfc`/`sfw` 覆盖；风险是否签核 | 补影响面、改 scope、退回重解析 |
 | G3 应用 | `apply` 前 | `git diff`、校验报告、sfc/sfw 增量、`term_revisions` 状态 | 回退本次 `apply` |
 | G4 发布 | 构建后 | 键集合、构建成功、抽样进游戏、sfc/sfw 开关 | 不发版 |
 
-建议的抽检比例（不是硬性规定）：
+建议的抽检比例（不是硬性规定；`run.py` 会把它们落成 `queue=C` 的抽样清单，人不手数）：
 
-- `block` / `item` / `subtitles`：`MODIFY` 全看；`KEEP` 抽 10%。
+- `block` / `item` / `subtitles`：`MODIFY` 全看（`A`）；`KEEP` 抽 10%（`C`）。
 - `mco` / `options` / `commands` / `narration`：`KEEP` 抽 20%，重点看是否误删信息。
-- 任何含 `%`、`§`、换行的条目：100% 看校验报告。
+- 任何含 `%`、`§`、换行的条目：100% 看校验报告，且不得进入 `B` 队列。
 
 ---
 
@@ -645,6 +682,9 @@ key,en_us,zh_cn,current,proposed,sfc_value,sfw_value,action,decision,reviewer,no
 | sfc/sfw 覆盖 | 100% | 人要求覆盖的 key 必须在对应 `add.json` 中 |
 | 术语残留 | 0 | 在已批准 scope 内，主文件不得残留旧术语（allowlist 除外） |
 | REVIEW 率 | 记录 | 过高说明检索/提示词不足；过低可能过度自信 |
+| 必须逐条裁决数 | ≤ 90 / 250 条 | `queue=A` 的条目数；过高说明证据或置信度不足 |
+| 按族一键占比 | 记录 | `B` 队列条目 / `new` 总数，用于评估分诊质量 |
+| 首次到评审耗时 | < 10 min | 干净工作树到 `review_summary.md` 可看（不含下载/人工） |
 | 成本 | 记录 | 每次 `runs/<version>/metrics.json` |
 | 人工耗时 | 记录 | 分钟/键，按族统计 |
 
@@ -666,6 +706,7 @@ DSH 适合做“编排 + 评审界面”，不适合把每个键都包成一个�
 | 回炉影响面 | Python `rework.py` | 精确值/键族/术语索引/邻键；AI 只负责上下文改写 |
 | 多模型路由 | profile provider + `subagent` / `workflow` 的 model override | DeepSeek 编排、Qwen 复核；不需要为换模型装插件 |
 | 人工评审 | DSH Web GUI + `review.csv` / `rework-review.csv` | 人看证据、写自然语言反馈、改最终值、留理由 |
+| 人机入口 | `scripts/run.py` / `review.py` + 项目 skill `lang-update` | 人只说目标；脚本决定顺序，skill 只把话翻译成命令 |
 
 ### 8.1 工作流草图
 
@@ -710,6 +751,8 @@ tokenplus/deepseek/deepseek-v4.1-flash-1017
 
 ## 9. 迁移路径
 
+> 状态（2026-12-04）：Phase 1–4 已落地；Phase 5（CI 回归）部分完成（`tests/` 单测 + 文档化检查命令）。老命令 `gen_diff.py` / `apply_patch.py` 仍可用。
+
 不要一次性重写整条工具链；按阶段替换，保持老命令可用。
 
 ### Phase 0：文档与试跑（本轮）
@@ -736,6 +779,14 @@ tokenplus/deepseek/deepseek-v4.1-flash-1017
 - 新增 `scripts/retrieve.py` + `scripts/generate.py`；先只处理 `new` 桶。
 - 用 100 条历史键做盲测：隐藏 `zh_meme`，让模型生成，人工评分。
 - 验收：格式通过率 100%；人工接受率 ≥ 70%；单键成本可核算。
+
+### Phase 3.5：人机入口
+
+- `scripts/run.py`：串阶段、默认 `--until review`、默认 `--resume`、`--max-cost`、`--explain`；缺失阶段返回退出码 6 并打印可用范围。
+- `scripts/review.py`：`summary` / `list --queue` / `set` / `accept --family` / `reject` / `status` / `unaccept`；只处理 `review.csv`，不碰 `decisions.json`。
+- 生成批次缓存：`cache/llm/<model>/<batch_key>.json`，批次键含 `version + family + keys + prompt_version + model`。
+- 项目 skill `.dsh/skills/lang-update/`：只把人话翻译成上述命令，不承载业务逻辑。
+- 验收：中断两次重跑 0 重复计费；批量接受幂等且可撤销；250 条新增里 `queue=A` ≤ 90。
 
 ### Phase 4：评审、回炉与应用
 
@@ -791,5 +842,8 @@ tokenplus/deepseek/deepseek-v4.1-flash-1017
 - [ ] 如有回炉：人要求的 `sfc`/`sfw` 覆盖均已写入对应 `add.json`，且无旧术语残留。
 - [ ] `node preset_build.js` 构建通过；至少一个预设包能加载。
 - [ ] 抽样进游戏检查：方块名、字幕、进度、命令输出、好友/举报界面。
+- [ ] `progress.json` 显示所有阶段 `done`；中断后重跑同一命令不重复计费。
+- [ ] `review_summary.md` 已生成；`queue=A` ≤ 90 条且全部裁决完毕，无 `pending`。
+- [ ] 批量接受的条目 `reviewer=bulk:<family>` 且可追溯；`queue=C` 抽检已在 `notes` 记录。
 - [ ] `metrics.json` 记录成本、接受率、改写率、人工耗时。
 - [ ] 风格手册与术语表已按本次新词更新（没有新词也要记录“无新增”）。

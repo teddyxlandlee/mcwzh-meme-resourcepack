@@ -6,6 +6,22 @@
 
 ---
 
+## 0. 最省事路径（不想看细节就读这一节）
+
+```bash
+cd tools/lang_update
+python scripts/run.py 26.4-rc-1          # 一条命令到评审点，默认断点续跑
+python scripts/review.py summary         # 还剩多少、按族分组
+# 0 pending 后
+python scripts/run.py 26.4-rc-1 --until apply
+```
+
+人只处理 `queue=A`（约 60–90 条）和风险/术语签核；`B` 队列按族一键，`C` 队列抽检。命令、错误码、批量接受护栏见 [QUICKSTART.md](./QUICKSTART.md)。下面的分步命令保留给调试、CI 或某阶段失败时手工重跑。
+
+> 状态：`run.py` / `review.py` / 分阶段脚本已实现（2026-12-04）。没配置模型时默认 `offline`（全 REVIEW）；想先看模板候选可用 `--provider heuristic`。
+
+---
+
 ## 1. 版本事实
 
 | 项 | 值 |
@@ -91,7 +107,7 @@ python scripts/make_table.py -v 26.4-rc-1 --workspace workspace/26.4-rc-1
 
 预期：与 26.3 的表相比，`memified` / `kept` 的键数会变化；新键暂时不在表里（因为 `zh_meme` 还没有）。
 
-目标接口（Phase 1 实现）：
+阶段命令（已实现）：
 
 ```bash
 python scripts/prepare.py 26.4-rc-1
@@ -119,7 +135,7 @@ python scripts/gen_diff.py 26.4-rc-1
 - 哪些键被移除（本次 101，默认保留）。
 - 哪些键只有英文（本次 2，跳过）。
 
-所以正式流程应使用目标接口：
+所以正式流程使用：
 
 ```bash
 python scripts/diff.py runs/26.4-rc-1
@@ -279,13 +295,23 @@ python scripts/validate.py runs/26.4-rc-1
 
 ## 8. 第 6 步：人工评审
 
-`review.csv` 按族排序，先看：
+先用摘要决定“看什么”，不要从第一行开始读：
 
-1. 所有 `REVIEW`（约 50–80 条）。
-2. 所有 `MODIFY` 的最终值（约 70–90 条）。
-3. `KEEP` 抽样（每族 10%），重点看 `mco` / `options` / `narration` 是否误删信息。
+```bash
+python scripts/review.py summary            # 分族：队列 A/B/C 计数、校验、术语命中
+python scripts/review.py list --queue A     # 必须逐条的那 60–90 条
+python scripts/review.py status             # 剩多少、能否 apply
+```
 
-每条至少留下：
+三个队列（判定规则见 [FRAMEWORK.md](./FRAMEWORK.md) 4.5，护栏见 [QUICKSTART.md](./QUICKSTART.md) 3.1）：
+
+| 队列 | 内容 | 做法 |
+|---|---|---|
+| `A` 逐条 | 所有 `REVIEW`；带风险/格式 flag 或低置信的 `MODIFY` | 一条一条决定，不能批量 |
+| `B` 按族 | 高置信、无 flag、校验通过的 `MODIFY`；全部 `KEEP` | `review.py accept --family block`，或看摘要后一键 |
+| `C` 抽检 | 每族 10–20% 已接受条目 | 只记录，不阻塞；重点看 `mco` / `options` / `narration` 是否误删信息 |
+
+每条 `A` 队列条目至少留下：
 
 - `decision`：`accepted` / `edited` / `rejected` / `rework`。
 - `sfc_value` / `sfw_value`：需要覆盖时填；不确定就留空，让人在 `feedback` 里写清楚。
@@ -293,6 +319,12 @@ python scripts/validate.py runs/26.4-rc-1
 - `notes`：给本人/后来人看的简短说明。
 - `reviewer`：人名/代号。
 - 如打回或改术语：`decision=rework`，在 `feedback` 写清楚，不要直接改 `zh_meme`；回炉流程见 [FRAMEWORK.md](./FRAMEWORK.md) 第 3.2 节。
+
+批量接受是“有护栏的快捷方式”，不是“全选通过”：`REVIEW`、风险 flag、`term_revision_id`、带 `sfc`/`sfw` 的条目永远留在 `A` 队列。撤销用：
+
+```bash
+python scripts/review.py unaccept --family block --since 2026-12-04T15:00:00+08:00
+```
 
 完成后：
 
@@ -307,6 +339,8 @@ python scripts/finalize_review.py runs/26.4-rc-1
 ## 9. 第 7 步：应用
 
 ```bash
+python scripts/run.py 26.4-rc-1 --until apply   # 先落 decisions 再应用；有 pending 会拒绝
+# 或者分步：
 python scripts/apply.py runs/26.4-rc-1 --write
 ```
 

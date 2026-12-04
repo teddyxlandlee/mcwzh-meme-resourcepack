@@ -280,6 +280,8 @@ REVIEW：新概念、官方已是双关、长段落、占位符复杂、可能�
 
 ## 9. 提示词版本与缓存
 
+> 实现状态：本文件的系统提示与输出 schema 已固化在 `scripts/generate.py`（`SYSTEM_PROMPT` + `normalize_result`）；`prompt_version` 写在 `manifest.json` 与每个批次缓存里。模型输出会先做客户端校验（key 集合、status、KEEP/MODIFY 值、证据键），失败重试 ≤3 次，仍失败则该批全部落 `REVIEW`。
+
 - 版本号写在 `manifest.json`：`prompt_version: "meme-v1.1"`。
 - 任何规则变更 → 升版本号；不要静默修改。
 - 稳定前缀顺序：角色 → 硬约束 → 输出格式 → few-shot → （空行）→ 本批数据。

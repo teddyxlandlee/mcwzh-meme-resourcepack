@@ -4,6 +4,24 @@
 
 ---
 
+## 0. 最省事路径（只想更新版本，读这一节就够）
+
+```bash
+cd tools/lang_update
+
+python scripts/run.py 26.4-rc-1               # 一条命令跑到评审点（默认断点续跑）
+python scripts/review.py summary              # 看还剩多少、按族分组、先看哪族
+python scripts/run.py 26.4-rc-1 --until apply # 0 pending 后收尾（--until ship 再加构建）
+```
+
+人只需要做两件事：**在约 60–90 条“必须逐条”的条目上做决定**，以及**对风险/术语/`sfc`/`sfw` 签核**；其余按族批量或自动。
+
+- 详细的人类接口、断点续跑、错误码、以及“250 条为什么只剩 60–90 条要人看”的算法：[QUICKSTART.md](./QUICKSTART.md)。
+- 也可以完全不记命令：在 Web GUI 里用项目 skill `lang-update` 说人话（“把 rc-2 跑到评审点”“block 的 KEEP 全接受”）。
+- **状态**：`run.py` / `review.py` / 分阶段脚本已实现（2026-12-04）；没配置模型时默认 `offline`，全部落 `REVIEW`，可先用 `--provider heuristic` 做无模型冒烟。
+
+---
+
 ## 1. 最终形态
 
 ```
@@ -34,9 +52,10 @@
 
 | 层 | 是什么 | 现状 |
 |---|---|---|
-| **Python CLI** | 差异、检索、生成、校验、应用、回炉 | 只有 `make_table.py` / `gen_diff.py` / `apply_patch.py` / `filter_enus_nonexist.py`；目标脚本**尚未实现** |
+| **Python CLI** | 差异、检索、生成、校验、应用、回炉 | 已实现：`prepare/diff/retrieve/generate/validate/apply/audit/parse_feedback/rework.py` + `common.py`；旧脚本保留 |
+| **人机入口** | `run.py` 一键 + `review.py` 三队列 + 项目 skill | 已实现，见 [QUICKSTART.md](./QUICKSTART.md)；`review.py` 支持三队列、护栏、撤销、摘要自检 |
 | **DSH** | 编排、第二意见、人工对话 | 可用；当前只暴露 DeepSeek 路由 |
-| **文件** | 所有阶段的契约；可 diff、可回滚、可 CI | 文档已定义 schema；目录 `runs/` 尚未产生 |
+| **文件** | 所有阶段的契约；可 diff、可回滚、可 CI | `runs/<version>/` 全链路产物已可生成；`review.csv` / `decisions.json` / `validation.json` 有单测 |
 | **模型** | DeepSeek 主力生成；Qwen/GLM 复核 | DeepSeek 可用；其他需在 profile 挂 provider |
 
 **不是**独立 Web 应用，**不是**另起一个 Harness-like CLI，**也不是**“每条 key 一个 agent”。这里的 Python CLI 只是确定性工具链，不重复实现 agent loop；批量生成用脚本直接调 API，DSH 只做编排、难题和人工环节。
@@ -62,7 +81,7 @@
 
 ### 已完成
 
-- 文档：本文 + 7 份设计/风格/模型/校验/提示词/runbook/数据说明。
+- 文档：本文 + 7 份设计/风格/模型/校验/提示词/runbook/数据说明 + [QUICKSTART.md](./QUICKSTART.md)（人类接口）。
 - 26.3 → 26.4-rc-1 的**只读试跑**：
   - 250 个 `zh_meme` 缺失键
   - `changed_zh` 未知（当前抓取差异 0；`assetIndex` 滚动，不能当历史结论）
@@ -71,13 +90,21 @@
   - 2 个只有英文、没有中文的空值
 - 26.3 语料审计：2 个真实占位符错误、1 个故意的 `§`、11 个换行差异、4 个首尾空白异常。
 - 回炉机制文档：自然语言反馈、`term_revisions`、影响面、per-key `sfc`/`sfw`。
+- 人机入口：`run.py` / `review.py` 三队列、断点续跑、错误码；项目 skill `lang-update`（`.dsh/skills/lang-update/`）。
+- **实现落地（2026-12-04）**：
+  - `diff` 在 26.4-rc-1 复现 250 / unknown / 312 / 101 / 2；
+  - `validate --corpus` 复现 2 个真实 `ERROR`；
+  - `review.py` 批量接受幂等、可撤销、护栏有单测；
+  - `apply` merge + 覆盖层重建，连跑两次第二次 0 diff；
+  - `python -m unittest discover -s tests` 31 项通过。
 
-### 没完成
+### 没完成 / 仍需外部条件
 
-- `scripts/diff.py`、`retrieve.py`、`generate.py`、`validate.py`、`parse_feedback.py`、`rework.py`、`apply.py` 等**都还是目标接口**。
-- 没有真正的评审 UI；目前是 DSH 对话 + `review.csv` + CLI。
-- 没有装 DSH 插件，也没有建 Agent preset。
-- 没有改动任何语言数据文件。
+- 模型候选需要 OpenAI 兼容端点；未配置时 `offline` 全 REVIEW（`queue=A` 会 >90），或 `--provider heuristic` 只覆盖 block 模板。
+- 没有真正的 Web 评审 UI；当前形态是 `review.py` 三队列 + `review_summary.md` + 对话。
+- 术语一致性目前只有 `block.*` 后缀/基名规则；语义邻键仍是启发式。
+- 没有装 DSH 插件，也没有建 Agent preset（多 agent 用现成的 `workflow` / `subagent`，不需要插件）。
+- 没有改动任何语言数据文件（实现只写 `runs/` / `cache/`）。
 
 ---
 
@@ -111,33 +138,42 @@
 
 ---
 
-## 6. 下一步，按这个顺序
+## 6. 落地顺序与当前状态
 
-### 第 1 步：实现只读 `diff.py`
+> 第 1–4 步已实现；保留原验收标准，方便复核。第 5 步仍是可选方向。
+
+### 第 1 步：只读 `diff.py`（已实现）
 
 - 输出五类差异 + `origin`（`new_en_unknown_zh` / `translation_ahead` / `missed` / `new` / `unknown`）。
 - 不写 `zh_meme`；缓存 vanilla。
 - 验收：26.4-rc-1 得到 **250 / changed_zh=unknown（或有 pinned base 时的值）/ 312 / 101 / 2**；重复执行结果一致。
 
-### 第 2 步：实现 `validate.py`
+### 第 2 步：`validate.py`（已实现）
 
 - 先支持：键集合、占位符、`§`、换行、长度、后缀术语。
 - 用 26.3 语料做回归：应抓到 `chat.disabled.profile` 和 `commands.item.block.set.success` 两个真实错误，且不要误报官方中文的合法重排。
 - 验收：已知 `ERROR` 能复现，`WARN` 可解释。
 
-### 第 3 步：最小评审/应用闭环
+### 第 2.5 步：人机入口（run.py / review.py / 项目 skill）（已实现）
+
+- 先落地 `run.py` 骨架：阶段缺失时返回 `STAGE_NOT_IMPLEMENTED` 并打印可用范围；已有阶段直接串起来，默认 `--until review`、默认 `--resume`。
+- `review.py` 只做三队列与批量接受，护栏见 [QUICKSTART.md](./QUICKSTART.md) 第 3.1 节；不允许它替你裁决 `REVIEW`。
+- 项目 skill 放在 `.dsh/skills/lang-update/`，只负责“把话翻译成命令”，不写业务逻辑。
+- 验收：两次中断重跑，生成阶段 0 重复计费；批量接受幂等且可撤销；`run.py --explain` 永远给出一条能直接跑的下一步。
+
+### 第 3 步：最小评审/应用闭环（已实现）
 
 - `review.csv` → `finalize_review.py` → `decisions.json` → `apply.py`。
 - `apply` 只读 `decisions`；主文件 + `sfc`/`sfw` 全量重建；重复执行幂等。
 - 先不做回炉，确保“新增 250 条”能走通。
 
-### 第 4 步：再加回炉
+### 第 4 步：回炉（已实现基础版）
 
 - `parse_feedback.py` + `rework.py` + per-key `sfc_value`/`sfw_value`。
 - 先拿一个安全的术语改名做演练（不要拿真实人物/争议内容做第一个测试）。
 - 验收：`exact_value + key_slug` 100% 覆盖；旧术语不残留；sfc/sfw 不冲突。
 
-### 第 5 步：最后才考虑 DSH 插件 / preset
+### 第 5 步：可选：DSH 插件 / preset
 
 - **多模型不需要插件**：在 profile 挂 Qwen provider，然后用 `subagent` / `workflow` 的 `provider` + `model` 覆盖即可。
 - **Agent preset 可选**：固定“审校用 Qwen、生成用 DeepSeek”这种角色时才需要。
@@ -156,17 +192,21 @@
 - **当前 DSH 只有 DeepSeek 路由**；Qwen/GLM 需要挂 provider，属于 profile 配置，不是装插件。
 - **Qwen3-8B 可选用，不是必需**：适合做反馈解析草稿；8B 会漏字段/编字段，必须 schema + 重试 + 人确认 + 失败回退。
 - **成本很低**：250 条约 $0.18–0.36；1000 条含第二意见通常 < $2。真正成本是人工，250 条约 4–8 小时。
+- **人只看三队列**：约 60–90 条必须逐条，其余按族批量或抽检；不要把 250 行 CSV 变成体力活（[QUICKSTART.md](./QUICKSTART.md) §3）。
+- **批量接受有护栏**：不碰 `REVIEW`、风险 flag、低置信、带 `term_revision_id` 的条目；可审计、可撤销、幂等。
 - **真实人物/争议/法律风险**：走 `risk_flags` + 人工签核 + `sfc`/`sfw` 覆盖，不直接进主文件。
-- **文档是契约，不是实现**：看到 `scripts/xxx.py` 先确认它是否已存在；大多还是目标接口。
+- **文档与实现同步**：`scripts/` 下已有实现；行为以脚本 + 单测为准，发现文档漂移先改文档或补测试。
+- **覆盖层不是纯 filter 重建**：现有 `add.json` 含大量 curated/legacy 条目；`apply` 只重建受影响键，未受影响条目原样保留并在报告里计数。
 
 ---
 
-## 8. 只读这四份就够
+## 8. 只读这五份就够
 
-1. 本文。
-2. [FRAMEWORK.md](./FRAMEWORK.md) §1–4（总纲、差异、数据契约）。
-3. [RUNBOOK_26.4.md](./RUNBOOK_26.4.md) §1 / §5 / §11（26.4 事实、分诊、待拍板）。
-4. [STYLE_PLAYBOOK.md](./STYLE_PLAYBOOK.md) 当字典查（§2 决策矩阵、§3 术语表、§8 演算）。
+1. [QUICKSTART.md](./QUICKSTART.md)：三条命令、三个队列、断点续跑与错误码。**只想更新版本就读它。**
+2. 本文。
+3. [FRAMEWORK.md](./FRAMEWORK.md) §1–4（总纲、差异、数据契约）。
+4. [RUNBOOK_26.4.md](./RUNBOOK_26.4.md) §1 / §5 / §11（26.4 事实、分诊、待拍板）。
+5. [STYLE_PLAYBOOK.md](./STYLE_PLAYBOOK.md) 当字典查（§2 决策矩阵、§3 术语表、§8 演算）。
 
 其余文档按需查：
 

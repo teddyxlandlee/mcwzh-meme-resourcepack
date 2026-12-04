@@ -36,6 +36,8 @@ zh_cn : 无法将进度%2$s的达成条件“%1$s”赋予%3$s名玩家 ...
 
 `scripts/apply.py` 的行为：有任何 `ERROR` → 退出非零；`WARN` → 要求人工在 `review.csv` 的 `notes` 里写明理由。
 
+> 实现状态（2026-12-04）：`validate.py` 已按本节规则落地，支持 `--corpus`（审计主文件）和 `--rework`（回炉校验）；单测见 `tests/test_core.py`。
+
 ---
 
 ## 3. 检查项
@@ -92,7 +94,7 @@ def bindings(s: str):
 
 1. **数量与类型**：`zh_meme` 与 `zh_cn` 的 `{index: type}` 必须一致；`%%` 计数必须一致。
 2. **显式编号可重排**：如果 `zh_cn` 全部使用 `%n$s`，`zh_meme` 可以换顺序；只要 `{index: type}` 一致。
-3. **无编号不可乱序**：如果 `zh_cn` 使用无编号 `%s`，`zh_meme` 的实参顺序必须保持 `1..n`；改成 `%2$s ... %1$s` 会交换参数，属于语义错误。
+3. **无编号不可乱序（当前实现降为 WARN）**：如果 `zh_cn` 使用无编号 `%s`，而 `zh_meme` 用显式 `%n$s` 重排，绑定关系仍然明确，**不一定是语义错误**。实现只在绑定一致时报告 `WARN PLACEHOLDER_ORDER`，要求人工确认；`26.4-rc-1` 的 `commands.spreadplayers.*` 属于此类。真正的参数交换（绑定类型/索引不一致）仍是 `ERROR PLACEHOLDER_MISSING`。
 4. **类型变化**：`%s` ↔ `%d` 默认 `WARN`；如果参数可能是非数字，`ERROR`。`narration.suggestion*` 是已知例外（见 allowlist）。
 5. **禁止删除/新增实参**：`chat.disabled.profile` 删掉 `%s`、`commands.item.block.set.success` 把 4 个实参压成 2 个，都是 `ERROR`。
 
@@ -199,11 +201,22 @@ def bindings(s: str):
 - 26.3 没有回炉台账，本节为新增规则；用黄金样例和单测先验证，不要等真实回炉时才发现漏项。
 
 
+### 3.15 一键入口、断点续跑与批量接受
+
+- `progress.json` 的阶段/批次状态必须与产物一致：标 `done` 但文件缺失 = `ERROR`（`PROGRESS_STALE`）。`--resume` 不得重跑已完成批次；生成阶段重跑时“缓存命中数”必须可核对。
+- 批次缓存键必须含 `version + family + key 集合 + prompt_version + model`；任一变化即视为新批次。
+- `review.csv` 的 `queue` 只允许 `A` / `B` / `C`；`queue=A` 的行不得被 `review.py accept --family` 改写。
+- 批量接受的合法集合：`status=KEEP` 且无 flag；或 `status=MODIFY` 且置信 ≥ 0.85、证据 ≥ 2 条、无风险/格式 flag、`validate` 无未解释 `WARN`。违反 → `BULK_INELIGIBLE`。
+- 幂等：连续两次 `accept --family` 不得改变任何字节；`unaccept` 只回滚 `reviewer=bulk:<family>` 且时间戳匹配的行，不碰人工逐条决定。
+- `review_summary.md` 的计数必须与 `review.csv` 的聚合完全一致（按族、按队列、按 status）→ 否则 `SUMMARY_MISMATCH`。
+- 批量接受后写入 `decisions.json` 的条目必须保留 `reviewer`（`bulk:<family>`）与批次时间戳；缺失 = `ERROR`（`BULK_DRIFT`）。
+- `run.py` 在 `pending > 0` 时进入 `apply` 必须返回退出码 2，不能只警告后继续。
+
 ---
 
 ## 4. 报告格式
 
-`validation.json`：
+`validation.json`（`--corpus` 写 `validation-corpus.json`，`--rework` 写 `validation-rework.json`，都不覆盖 run 的 canonical `validation.json`）：
 
 ```json
 {
@@ -226,7 +239,7 @@ def bindings(s: str):
 
 常用 `code`：
 
-`JSON_INVALID`、`KEY_MISSING`、`KEY_UNKNOWN`、`PLACEHOLDER_MISSING`、`PLACEHOLDER_TYPE`、`PLACEHOLDER_ORDER`、`FORMAT_CODE`、`NEWLINE`、`WHITESPACE`、`TOO_LONG`、`TERM_TEMPLATE`、`EVIDENCE_UNKNOWN`、`SFC_MISSING`、`SFW_MISSING`、`BACKTRANSLATION_DRIFT`。、`FEEDBACK_UNCONFIRMED`、`TERM_LEAK`、`REWORK_INCOMPLETE`、`OVERRIDE_MISSING`、`OVERRIDE_CONFLICT`、`RISK_UNSIGNED`。
+`JSON_INVALID`、`KEY_MISSING`、`KEY_UNKNOWN`、`PLACEHOLDER_MISSING`、`PLACEHOLDER_TYPE`、`PLACEHOLDER_ORDER`、`FORMAT_CODE`、`NEWLINE`、`WHITESPACE`、`TOO_LONG`、`TERM_TEMPLATE`、`EVIDENCE_UNKNOWN`、`SFC_MISSING`、`SFW_MISSING`、`BACKTRANSLATION_DRIFT`、`FEEDBACK_UNCONFIRMED`、`TERM_LEAK`、`REWORK_INCOMPLETE`、`OVERRIDE_MISSING`、`OVERRIDE_CONFLICT`、`RISK_UNSIGNED`、`QUEUE_INVALID`、`BULK_INELIGIBLE`、`SUMMARY_MISMATCH`、`BULK_DRIFT`、`PROGRESS_STALE`。
 
 ---
 
@@ -332,9 +345,13 @@ python -m json.tool modules/meme_resourcepack/assets/minecraft/lang/zh_meme.json
 python -m json.tool modules/lang_sfc/add.json > /dev/null
 python -m json.tool modules/lang_sfw/add.json > /dev/null
 
-# 2) 校验（目标接口）
+# 2) 校验（已实现）
 python tools/lang_update/scripts/validate.py runs/26.4-rc-1
 python tools/lang_update/scripts/validate.py runs/26.4-rc-1 --rework
+
+# 2b) 人类接口断言（已实现）
+python tools/lang_update/scripts/review.py summary --check   # 摘要与 CSV 聚合一致
+python tools/lang_update/scripts/review.py status            # 有 pending 时退出码 2
 
 # 3) 构建
 node preset_build.js
@@ -342,7 +359,7 @@ node preset_build.js
 
 退出码：
 
-- `ERROR` 存在 → 1。
+- `ERROR` 存在 → 4（与 [QUICKSTART.md](./QUICKSTART.md) §5 一致；CI 如按 1 判定，可在包装脚本里映射）。
 - 只有 `WARN` → 0，但 PR 必须贴出 `validation.json` 摘要与人工解释。
 - 构建失败 → 1。
 
