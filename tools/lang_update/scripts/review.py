@@ -491,7 +491,7 @@ def compute_summary(run_dir: Path, rows: list[dict[str, str]]) -> dict[str, Any]
         if queue == "A" and decision == "pending":
             bucket["a_total"] += 1
             bucket["a_keys"].append(key)
-            flags = parse_flags(row.get("flags"))
+            flags = row_flags(row)
             if status == "REVIEW":
                 bucket["a_reasons"]["REVIEW"] += 1
             elif status == "SKIP":

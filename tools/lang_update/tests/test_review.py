@@ -159,6 +159,16 @@ class ReviewTests(unittest.TestCase):
             review.cmd_summary(SimpleNamespace(run=str(self.run), check=True))
         self.assertEqual(context.exception.code, "SUMMARY_MISMATCH")
 
+    def test_summary_handles_a_queue_flags(self) -> None:
+        rows = self._rows() + [
+            _row("block.a_risk", status="MODIFY", queue="A", flags="real_person"),
+            _row("block.a_format", status="MODIFY", queue="A", flags="format_code"),
+        ]
+        summary = review.compute_summary(self.run, rows)
+        bucket = summary["families"]["block"]
+        self.assertEqual(bucket["a_reasons"]["风险 flag"], 1)
+        self.assertEqual(bucket["a_reasons"]["格式 flag"], 1)
+
     def test_set_to_official_becomes_keep(self) -> None:
         self.assertEqual(
             review.cmd_set(
