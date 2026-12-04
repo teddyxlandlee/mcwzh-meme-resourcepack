@@ -1,46 +1,22 @@
 import json
 import argparse
-from typing import Dict
 from os import path
-import requests
+
+from make_table import load_zh_cn as load_chinese_translations, MEME_JSON_PATH
 
 
 
-MEME_JSON_PATH = path.join(
-    path.dirname(__file__),
-    *'../../modules/meme_resourcepack/assets/minecraft/lang/zh_meme.json'.split('/')
-)
-VERSION_MANIFEST_URL = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'
 OUTPUT_PENDING = path.join(path.dirname(__file__), 'pending.json')
 OUTPUT_FILTERS = path.join(path.dirname(__file__), 'filters.json')
 
 
 
-def whats_new(legacy: Dict[str, str], new_unlocalized: Dict[str, str]) -> Dict[str, str]:
+def whats_new(legacy: dict[str, str], new_unlocalized: dict[str, str]) -> dict[str, str]:
     new_unlocalized = dict(new_unlocalized) # edit on its copy
     for existing_key in legacy:
         if existing_key in new_unlocalized: # keys in `legacy` can be absent in `new_unlocalized` due to compatibility consideration
             del new_unlocalized[existing_key]
     return new_unlocalized
-
-
-def load_chinese_translations(version: str | None):
-    manifest = requests.get(VERSION_MANIFEST_URL).json()
-
-    # 查找版本元数据
-    if version:
-        version_meta_url = next((v['url'] for v in manifest['versions'] if v['id'] == version), None)
-    else:
-        version_meta_url = manifest['versions'][0]['url']
-    if not version_meta_url:
-        raise Exception(f"Version not found: {version}")
-
-    version_meta = requests.get(version_meta_url).json()
-    asset_index_url = version_meta['assetIndex']['url']
-    asset_index = requests.get(asset_index_url).json()
-    zh_cn_hash = asset_index['objects']['minecraft/lang/zh_cn.json']['hash']
-    zh_cn_url = f"https://resources.download.minecraft.net/{zh_cn_hash[:2]}/{zh_cn_hash}"
-    return requests.get(zh_cn_url).json()
 
 
 def gen_diff(version: str):

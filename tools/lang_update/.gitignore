@@ -1,3 +1,6 @@
 # Workspace for maintainers
 /pending.json
 /filters.json
+/workspace/
+
+.venv/
