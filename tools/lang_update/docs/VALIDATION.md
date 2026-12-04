@@ -55,6 +55,7 @@ zh_cn : 无法将进度%2$s的达成条件“%1$s”赋予%3$s名玩家 ...
 - `decisions.json` 不包含目标 `zh_cn` 中不存在的键（兼容保留键单独列出）。
 - `candidates.jsonl` 的 `evidence_keys` 必须存在于 `zh_meme.json` 或目标 `zh_cn`。
 - 不允许“未知键”悄悄进入 `zh_meme.json`。
+- `manifest.json` 必须记录抓取时的 `assetIndex` id/sha1、`en_us`/`zh_cn` 哈希；没有 base `zh_cn` 快照时，`changed_zh` 必须是 `unknown`（或空 + status unknown），不能写 0 冒充历史结论。
 
 ### 3.3 占位符
 
@@ -167,6 +168,37 @@ def bindings(s: str):
 - `decisions.json` 的顺序不影响输出；输出按 `sort_keys`。
 - 重复运行不得重复追加 sfc/sfw 条目。
 
+### 3.13 反馈解析
+
+- `runs/<version>/parsed_feedback.jsonl` 每条必须有：`feedback_id`、`key`、`comment`、`parsed`、`confirmed_by_human`、`reviewer`、`timestamp`；`feedback.jsonl` 保留原始 `comment` 与来源。
+- `parsed` 必须符合反馈 schema：`actions`、`scope`、`term`、`sfc_value`、`sfw_value`、`risk_flags`、`needs_clarification`、`confidence`。
+- `confirmed_by_human=false` 时，不允许进入 `affected.json` / `decisions.json`；只能生成待确认草案。
+- `parsed` 的 `scope` 必须是 `entry|family|term|global`；`term.old/new` 不能为空；`sfc_value`/`sfw_value` 必须是字符串或 `null`。
+- 解析器不得发明原文没有的 `sfc_value`/`sfw_value`/`scope`；缺信息时必须在 `needs_clarification` 里列出。
+- 原始 `comment` 必须保留；不能用解析结果覆盖自然语言原文。
+- 同一个 `feedback_id` 只能对应一个 key；一个 key 可以有多条反馈，但合并时必须保留来源。
+
+### 3.14 回炉与术语修订
+
+- `term_revisions.json` 的 `id` 唯一；`status` 只能是 `draft|approved|applied|rolled_back`；`approved_by` 在 `approved/applied` 时必填；`round <= max_rounds`，超过上限必须人工裁决。
+- 只有 `status=approved` 的 revision 能进入 `apply`；`applied` 后不得原地修改，回滚用新 revision。
+- `affected.json` 必须覆盖：
+  - 所有值包含旧术语的 key（`match=exact_value`）；
+  - 所有 key 的 slug 含旧术语的 key（`match=key_slug`）；
+  - 邻键/术语索引/人工补充作为 `neighbor|lexicon|human_hint`，可以追加，但不能替代前两类。
+- `exact_value` + `key_slug` 的覆盖率必须 **100%**；缺一条即 `ERROR`。
+- `rework-review.csv` 不得有 `pending`；每条 `no_change` 必须有 `notes` 说明理由。
+- 在 `scope` 范围内，主文件不得残留旧术语；allowlist（引用、专名、官方术语）必须在 `term_exceptions` 中逐条登记。
+- `decision` 引用的 `term_revision_id` 必须存在，且 revision 状态为 `approved/applied`。
+- `sfc_value` / `sfw_value`：
+  - 非空时，对应 `lang_sfc/add.json` / `lang_sfw/add.json` 必须有同 key、同值的条目；`term_revisions.sfc_map/sfw_map` 不能替代 `decisions` 里的逐 key 值；
+  - 显式覆盖优先于术语级 `sfc_map`/`sfw_map`，再优先于 `state/filters.json`；
+  - 两层同时存在且值不同 → `ERROR`（除非 revision 明确写了例外）；
+  - `risk_flags` 含 `real_person|deceased|controversial|legal|nsfw|nsfc` 时，必须有人在 `approved_by` 签核，并按需要提供 `sfc`/`sfw` 覆盖。
+- 回炉后必须重跑：占位符、`§`、换行、长度、术语、sfc/sfw 覆盖、幂等性。
+- 26.3 没有回炉台账，本节为新增规则；用黄金样例和单测先验证，不要等真实回炉时才发现漏项。
+
+
 ---
 
 ## 4. 报告格式
@@ -194,7 +226,7 @@ def bindings(s: str):
 
 常用 `code`：
 
-`JSON_INVALID`、`KEY_MISSING`、`KEY_UNKNOWN`、`PLACEHOLDER_MISSING`、`PLACEHOLDER_TYPE`、`PLACEHOLDER_ORDER`、`FORMAT_CODE`、`NEWLINE`、`WHITESPACE`、`TOO_LONG`、`TERM_TEMPLATE`、`EVIDENCE_UNKNOWN`、`SFC_MISSING`、`SFW_MISSING`、`BACKTRANSLATION_DRIFT`。
+`JSON_INVALID`、`KEY_MISSING`、`KEY_UNKNOWN`、`PLACEHOLDER_MISSING`、`PLACEHOLDER_TYPE`、`PLACEHOLDER_ORDER`、`FORMAT_CODE`、`NEWLINE`、`WHITESPACE`、`TOO_LONG`、`TERM_TEMPLATE`、`EVIDENCE_UNKNOWN`、`SFC_MISSING`、`SFW_MISSING`、`BACKTRANSLATION_DRIFT`。、`FEEDBACK_UNCONFIRMED`、`TERM_LEAK`、`REWORK_INCOMPLETE`、`OVERRIDE_MISSING`、`OVERRIDE_CONFLICT`、`RISK_UNSIGNED`。
 
 ---
 
@@ -252,19 +284,20 @@ def bindings(s: str):
 
 ### 5.5 键集合与兼容
 
-- `zh_meme` 8654 键；目标 26.3 `zh_cn` 8803 键；其中 101 条在 `zh_meme` 但不在目标 `zh_cn`。
-- 26.3 的 `zh_cn` 有 **250** 键不在 26.3 的 `en_us`（“中文先行”）；这些键在 26.4 才补齐英文，正是 26.4 的 250 个候选。校验器必须把“英文缺失”与“译文缺失”分开，不能把中文先行键当成错误过滤掉。
+- `zh_meme` 8654 键；当前抓取的 26.3 `zh_cn` 8803 键；其中 101 条在 `zh_meme` 但不在该 `zh_cn` 中。
+- 当前抓取的 26.3 `zh_cn` 有 **250** 键不在 26.3 的 `en_us`；但 `assetIndex` 是版本区间、旧版本 `zh_cn` 会滚动更新，所以这不等于它们在 26.3 发布时就存在，不能叫“中文先行”。它们正是 26.4 的 250 个候选，但来源只能记 `new_en_unknown_zh`。
+- 校验器必须把“当前抓取有/无”与“发布时有/无”分开；没有 pinned base 快照时，不要基于 `en_us` 缺失过滤键，也不要把 `changed_zh` 写成 0。
 - 这 101 条主要是 `createWorld.customize.*`（62）、`disconnect.*`、`menu.*`、`advMode.*` 等旧键。
 - 历史 port 没有删除它们；默认 **retain**，不要自动清理。
 - 删除需要单独决策，并确认不会影响旧版本模块。
 
 ### 5.6 英文变化
 
-26.3 → 26.4-rc-1 有 312 条 `en_us` 变化；中文 `zh_cn` 变化为 0。
+26.3 → 26.4-rc-1 有 312 条 `en_us` 变化；当前抓取的两版 `zh_cn` 哈希相同，但这只说明抓到了同一滚动对象，**不能证明历史未变**。
 
 - 多数是大小写、引号、冠词、`Control`/`Command`、连字符等修饰性变化。
 - 少数语义变化示例：`Join Code` → `Invite Code`、`3rd-party` → `Third-party`、`hidden` → `muted`。
-- 因为中文未变，默认 `action = none`；只记录，不重译。若英文语义变化导致中文不再准确，人工升级为 `changed_zh`。
+- 因为当前抓取的中文相同、且英文变化多为修饰性，默认 `action = none`；若英文语义变化导致中文不再准确，人工升级为 `changed_zh`。`changed_zh` 本身仍要依赖 pinned base 快照。
 
 ### 5.7 sfc / sfw 覆盖
 
@@ -282,7 +315,8 @@ def bindings(s: str):
   "placeholder_type": ["narration.suggestion", "narration.suggestion.tooltip"],
   "long_text": ["mco.*", "options.*.tooltip", "advancements.*.description"],
   "test_strings": ["translation.test.*"],
-  "legacy_key_prefixes": ["achievement.", "createWorld.customize.", "advMode."]
+  "legacy_key_prefixes": ["achievement.", "createWorld.customize.", "advMode."],
+  "term_exceptions": ["block.minecraft.example"]
 }
 ```
 
@@ -300,6 +334,7 @@ python -m json.tool modules/lang_sfw/add.json > /dev/null
 
 # 2) 校验（目标接口）
 python tools/lang_update/scripts/validate.py runs/26.4-rc-1
+python tools/lang_update/scripts/validate.py runs/26.4-rc-1 --rework
 
 # 3) 构建
 node preset_build.js
@@ -320,3 +355,5 @@ node preset_build.js
 3. 再看 `TERM_TEMPLATE`：是否是新词例外，还是漏改。
 4. 最后看 `TOO_LONG`、`WHITESPACE`：UI 溢出/显示问题。
 5. 每条 `WARN` 在 `review.csv` 的 `notes` 写一句理由；不要只点“通过”。
+6. 回炉时先看 `FEEDBACK_UNCONFIRMED`：解析结果没确认，后面都不要看。
+7. 再看 `REWORK_INCOMPLETE`、`TERM_LEAK`、`OVERRIDE_MISSING`、`OVERRIDE_CONFLICT`、`RISK_UNSIGNED`：这些会直接导致回炉失败或覆盖层不一致。

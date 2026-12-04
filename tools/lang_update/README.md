@@ -26,13 +26,14 @@ tools/lang_update/
 
 | 文档 | 内容 |
 |---|---|
+| [docs/TLDR.md](./docs/TLDR.md) | **先读这个**：框架形态、当前进度、下一步、必知事项 |
 | [docs/FRAMEWORK.md](./docs/FRAMEWORK.md) | 端到端框架：差异五分类、数据契约、人工闸门、迁移路径 |
 | [docs/STYLE_PLAYBOOK.md](./docs/STYLE_PLAYBOOK.md) | 从 8553 条历史数据总结的风格、术语与决策矩阵 |
 | [docs/MODEL_ROUTING.md](./docs/MODEL_ROUTING.md) | 低成本/高性价比模型调研、路由与成本估算 |
 | [docs/VALIDATION.md](./docs/VALIDATION.md) | 占位符/格式码/换行/术语校验规则，以及 26.3 审计结果 |
 | [docs/PROMPTS.md](./docs/PROMPTS.md) | 系统提示、JSON schema、裁决与回译提示词 |
 | [docs/RUNBOOK_26.4.md](./docs/RUNBOOK_26.4.md) | 26.3 → 26.4-rc-1 的只读试跑与执行清单 |
-| [docs/DATA_NOTES.md](./docs/DATA_NOTES.md) | 版本哈希、统计口径、复现方法与“250 条中文先行”的验证 |
+| [docs/DATA_NOTES.md](./docs/DATA_NOTES.md) | 版本哈希、统计口径、复现方法与滚动 `assetIndex` 的口径 |
 
 ## 旧版两步流程（过渡）
 

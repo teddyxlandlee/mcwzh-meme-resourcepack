@@ -19,6 +19,8 @@
 | `zh_cn.json` SHA-1 | `a89aca01fd0955d28441b062821040acb7233902` | **相同** |
 | `zh_cn.json` 大小 | 572,710 | **相同** |
 | `zh_cn` 键数 | 8,803 | **相同** |
+| `assetIndex` id | 34 | 36 |
+| `assetIndex` SHA-1 | `5f17bbc481450244cde803db58ecfc9c7fae2bc1` | `5bca3224cd0dd8bfb3033b730ae2d004e4f4032d` |
 
 本地基线：
 
@@ -26,7 +28,7 @@
 - `zh_meme.json` 的 Git blob：`af2d0d47c048ae221d1587ba91d048ed3576b30e`
 - `zh_meme.json` 键数：8,654
 
-> `zh_cn.json` 两个版本哈希完全相同，说明 26.4-rc-1 **没有改动官方中文**；所有中文变化都是 0。
+> 两个版本当前抓取的 `zh_cn` 哈希相同，但 `assetIndex` id 不同（34 / 36），且 `assetIndex` 是**版本区间映射**：旧版本的 `zh_cn` 会滚动更新，可能包含后续版本的字符串。因此这**不能说明 26.4 没有改官方中文**；当前比对差异为 0，只是“两次抓取解析到同一对象”，不是发布时历史。
 
 ---
 
@@ -35,7 +37,7 @@
 | 类别 | 数量 | 定义 |
 |---|---:|---|
 | `new` | **250** | 目标 `zh_cn` 有、`zh_meme` 没有 |
-| `changed_zh` | **0** | 两边都有、`zh_cn` 值变了 |
+| `changed_zh` | **unknown（当前抓取差异 0；无 pinned base）** | 两边都有、`zh_cn` 值变了；只有 pinned base 快照时才有意义 |
 | `changed_en` | **312** | 两边都有、`en_us` 值变了 |
 | `removed` | **101** | `zh_meme` 有、目标 `zh_cn` 没有 |
 | `en_only` | **2** | 目标 `en_us` 有、`zh_cn` 没有 |
@@ -56,27 +58,29 @@ zh_meme 8654
   + 101（zh_meme 有、zh_cn 无）
 ```
 
-### 2.1 关键口径：250 条不是“26.4 新内容”
+### 2.1 关键口径：250 条是“目标缺失键”，不能断定是“26.4 新内容”或“中文先行”
 
 逐键验证：
 
-- 250 条**全部**在 26.3 的 `zh_cn` 中（因为 `zh_cn` 哈希未变）。
-- 250 条**全部**不在 26.3 的 `en_us` 中。
-- 250 条**全部**在 26.4 的 `en_us` 中。
+- 250 条**当前抓取的 26.3 `zh_cn` 也包含**，但 `assetIndex` 是版本区间、旧版本 `zh_cn` 会滚动更新，所以**不能**据此推断它们在 26.3 发布时就存在。
+- 250 条**全部不在 26.3 的 `en_us`** 中。
+- 250 条**全部在 26.4 的 `en_us`** 中。
 
-结论：这 250 条是 **26.3 的“中文先行”文本**，当时因为 `en_us` 没有对应键，被类似 `scripts/filter_enus_nonexist.py` 的逻辑过滤掉；26.4 的 `en_us` 补齐后才可处理。
+结论：
 
-这意味着：
-
-- 不要用 26.4 的“新内容”叙事去重新设定术语；官方中文在 26.3 就已经定了。
-- `diff.json` 应把 `origin` 标为 `translation_ahead`，而不是 `new`。
-- 旧 `state/pending.json` 的 436 条与这 250 条**交集为 0**，再次说明旧缓存不能复用。
+- 能确认：这 250 条相对 `zh_meme` 缺失，且英文在 26.4 才出现；它们是“目标版本可处理的新增英文键”。
+- 不能确认：它们在 26.3 发布时的 `zh_cn` 中是否已存在，因此不能断言“中文先行”，也不能断言“26.4 全新内容”。
+- `diff.json` 的 `origin` 默认标 `new_en_unknown_zh`；只有拿到 base 版本当时的 `zh_cn` 快照，才能区分 `translation_ahead` / `missed` / `new`。
+- 官方译名以 **26.4-rc-1 的 `zh_cn`** 为准；不要用“26.3 历史”叙事来定术语。
+- 旧 `state/pending.json` 的 436 条与这 250 条**交集为 0**，仍然说明旧缓存不能复用。
 
 ---
 
 ## 3. 风格统计口径
 
 数据源：`data/26.3/memified.csv` + `kept.csv`，共 8,553 条（101 条兼容键因缺 `en_us`/`zh_cn` 未纳入）。
+
+> 这些 CSV 的 `zh_cn` 也来自当时抓取的 `assetIndex`；如果它后来滚动过，重新生成可能不同。风格统计只用文本对，不受影响；但不要用它们判断“26.3 发布时官方中文是什么”。
 
 | 统计 | 值 |
 |---|---:|
@@ -152,14 +156,16 @@ def load(version):
     index = requests.get(meta['assetIndex']['url'], timeout=60).json()
     h = index['objects']['minecraft/lang/zh_cn.json']['hash']
     zh = requests.get(f'https://resources.download.minecraft.net/{h[:2]}/{h}', timeout=60).json()
-    return en, zh
+    return en, zh, {"id": meta['assetIndex'].get('id'), "sha1": meta['assetIndex'].get('sha1'), "zh_cn_sha1": h}
 
-en3, zh3 = load('26.3')
-en4, zh4 = load('26.4-rc-1')
+en3, zh3, idx3 = load('26.3')
+en4, zh4, idx4 = load('26.4-rc-1')
 meme = json.load(open('modules/meme_resourcepack/assets/minecraft/lang/zh_meme.json', encoding='utf-8'))
 
-new = sorted(set(zh4) - set(meme))
-changed_zh = [k for k in set(zh3) & set(zh4) if zh3[k] != zh4[k]]
+# 注意：zh3 是“现在抓的 26.3”，不是 26.3 发布时的快照；assetIndex 会滚动。
+# changed_zh 只有在 base zh_cn 快照固定时才有意义；否则必须标 unknown，不能写 0。
+base_zh = None  # 换成 26.3 发布时保存的 zh_cn.json
+changed_zh = None if base_zh is None else [k for k in set(base_zh) & set(zh4) if base_zh[k] != zh4[k]]
 changed_en = [k for k in set(en3) & set(en4) if en3[k] != en4[k]]
 removed = sorted(set(meme) - set(zh4))
 en_only = sorted(set(en4) - set(zh4))
@@ -187,4 +193,5 @@ python scripts/make_table.py -v 26.4-rc-1 --workspace workspace/26.4-rc-1
 - `kept.csv` 不全是主动保留，可能包含历史遗留/未审查条目。
 - `memified.csv` 不全是好梗；存在占位符/段落丢失等失误。
 - 术语计数是子串匹配，可能包含长词中的偶然命中；只用于排序证据，不用于自动裁决。
+- `assetIndex` 是版本区间映射；旧版本 `zh_cn` 会滚动更新，不能把“现在抓的 26.3”当发布时快照。`changed_zh` 必须有 pinned base 快照，否则只能标 `unknown`。
 - 本文件记录的是 26.3 → 26.4-rc-1 的一次快照，不是永久事实。

@@ -13,8 +13,9 @@
 | 批量候选生成（主力） | **DeepSeek V4.1 Flash** | 中文母语级、创意写作强、JSON mode、1M 上下文、缓存便宜；本会话已可用 |
 | 分诊 / 邻键排序 / 超大批量分类 | **Qwen3.7-Flash**（或 DeepSeek V4.1 Flash） | 价格约为主力的 1/8～1/10；≤32K 档最便宜，单键批次足够 |
 | 第二意见 / 难题裁决 | **Qwen3.5-122B-A10B** 或 **GLM-5** | 与 DeepSeek 不同家族，降低同源错误；只处理 5%–10% 的 `REVIEW` |
-| 语义/格式复核（可选） | **Claude Haiku 5.5** 或 **Gemini 2.5 Flash-Lite** | 指令跟随稳、便宜；但中文网络梗知识弱，只做“是否偏离原意/格式”检查 |
-| 不建议用于批量 | DeepSeek V4 Pro、Kimi K2.5、Gemini 3 Flash、GPT-5.4 mini | 单价高 2–10 倍，收益不成比例；只用于极少数硬骨头 |
+| 语义/格式复核（可选） | **Qwen3.5-397B-A17B**（或 Qwen3.5-122B-A10B） | 国内可接入、中文强、指令跟随稳；只做“是否偏离原意/格式”检查，不做最终裁决 |
+| 反馈解析/意图抽取（可选） | **Qwen3-8B（SiliconFlow）** 或 Qwen3.7-Flash | 只做“自然语言 → 结构化字段”；必须人确认，不能做最终裁决 |
+| 不建议用于批量 | DeepSeek V4 Pro、Kimi K2.5 | 单价高 2–10 倍，收益不成比例；只用于极少数硬骨头 |
 
 **一句话**：这个任务的成本瓶颈不是 token，而是人工评审时间。主力用 DeepSeek V4.1 Flash，分诊用更便宜的 Qwen Flash，难题才升级；不要把预算花在“更贵的模型把每条都重写一遍”。
 
@@ -28,7 +29,7 @@
 2. **指令跟随与结构化输出**：稳定返回 JSON；能遵守 `KEEP/MODIFY/REVIEW`、`evidence_keys`、占位符保留等约束。
 3. **长上下文/缓存**：批量放入风格手册、术语表、邻键证据；稳定前缀可缓存。
 4. **低成本**：单版本 250–1000 条，单条 3K–5K input；总成本应远低于人工时间。
-5. **可接入**：OpenAI/Anthropic 兼容接口；在 DSH 中可作为 subagent/workflow 的模型路由。
+5. **可接入**：OpenAI 兼容接口（国内厂商普遍支持）；在 DSH 中可作为 subagent/workflow 的模型路由。
 6. **数据边界**：字符串是公开的游戏文本，不涉及用户数据；但仍不要把 API key 写进仓库。
 
 不需要的：超大推理预算、代码执行、视觉、超长思维链。梗翻译更接近“短文本创意改写 + 约束满足”，不是数学推理。
@@ -45,21 +46,37 @@
 | DeepSeek V4 Pro | 1.32 / 0.66 | 3.96 / 1.98 | 1M | 更强，但贵 4 倍 | 极少数难题 |
 | **Qwen3.7-Flash** | 0.030（≤32K）/ 0.100（≤256K）/ 0.200（≤1M） | 0.130 / 0.400 / 0.800 | 价格按输入长度分档 | 极便宜；批量分诊 | **分诊/分类** |
 | Qwen3.8-Flash | 0.15 | 0.47 | 1M | 比 3.7-Flash 贵，能力更强 | 备选主力 |
+| **Qwen3-8B（SiliconFlow）** | 免费（按官方页；可能变动） | 免费 | 128K | JSON mode/tools；小模型，适合结构化抽取 | 可选：反馈解析 |
 | **Qwen3.5-122B-A10B** | 0.115（≤128K）/ 0.287（≤256K） | 0.917 / 2.294 | 128K–256K | 不同家族的第二意见 | **裁决** |
+| **Qwen3.5-397B-A17B** | 0.172（≤128K）/ 0.43（≤256K） | 1.032 / 2.58 | 128K–256K | 国内主力级；中文/指令跟随稳 | **语义复核** |
 | Qwen3.5-35B-A3B | 0.057 / 0.229 | 0.459 / 1.835 | 128K–256K | 更便宜的小模型 | 分诊/草稿 |
 | Qwen3.5-27B | 0.086 / 0.258 | 0.688 / 2.064 | 128K–256K | 便宜、稳定 | 分诊 |
 | Qwen4-35B-A3B | 0.057 | 0.452 | 1M | 新一代小模型 | 分诊/草稿 |
-| **Gemini 2.5 Flash-Lite** | 0.10（batch 0.05） | 0.40（batch 0.20） | 1M | 极便宜，指令跟随好；中文梗弱 | 语义复核 |
-| Gemini 3 Flash Preview | 0.50（batch 0.25） | 3.00（batch 1.50） | 1M | 贵，创意一般 | 不推荐批量 |
-| **Claude Haiku 5.5** | 0.10（≤100K 提示）/ 0.50（>100K）；缓存读 0.01 | 0.50 / 2.50 | 200K+ | 指令跟随强，中文梗一般 | 语义/格式复核 |
-| Claude Haiku 4.5 | 1.00 | 5.00 | — | 旧一代，贵 | 不推荐 |
 | GLM-5 | 1.00 | 3.20 | 200K | 中文强，价格中等偏高 | 第二意见 |
 | MiniMax M2.1 | 0.30 | 1.20 | 1M | 与 DeepSeek Flash 同价 | 备选主力 |
 | Kimi K2.5 | 0.574 | 3.011 | — | 长文本强，输出贵 | 不推荐批量 |
-| GPT-5.4 mini | 0.75 | 4.50 | 270K | 输出贵 | 不推荐 |
-| GPT-5.4 nano | 0.20 | 1.25 | 270K | 便宜，但中文创意弱 | 分诊备选 |
 
-> 说明：Qwen 的价格来自 Alibaba Cloud Model Studio 国际站/新加坡分档；不同区域、促销、批量接口会不同。Gemini/Claude 的价格也可能因区域端点、batch、缓存而不同。Kimi/GLM/MiniMax 的价格来自聚合页或官方网关，**接入前以官方控制台为准**。
+> 说明：Qwen 的价格来自 Alibaba Cloud Model Studio 国际站/新加坡分档；不同区域、促销、批量接口会不同。GLM/MiniMax/Kimi 的价格来自聚合页或官方网关，**接入前以官方控制台为准**。境外模型（Claude / Gemini / GPT）不在本项目采购范围，故不列入对比。
+
+### 3.1 国内平替：为什么是 Qwen / GLM
+
+本项目的实际采购范围是国内可接入的 API。Claude、Gemini、GPT 等境外模型即使单价低，也存在网络、支付、合规和账号可用性问题，因此不作为候选。对应角色的国内替代：
+
+| 原角色 | 国内替代 | 说明 |
+|---|---|---|
+| 语义/格式复核（原 Claude Haiku / Gemini Flash-Lite） | **Qwen3.5-397B-A17B** | 中文强、指令跟随稳、价格低；适合回译/要点比对，不负责最终裁决 |
+| 第二意见/难题裁决（原 Claude/GLM 混合） | **Qwen3.5-122B-A10B** 或 **GLM-5** | 与 DeepSeek 不同家族；GLM-5 更强但更贵，只处理少数硬骨头 |
+| 超便宜分诊 | **Qwen3.7-Flash** | 国内可用，≤32K 档极便宜 |
+| 备选主力/长上下文 | **MiniMax M2.1** | 与 DeepSeek Flash 同价；可作为第二供应商 |
+
+选择逻辑：
+
+- **DeepSeek 负责“写”**：中文创意和语感最贴近本项目。
+- **Qwen 负责“查”**：中文理解与指令跟随稳，适合做语义/格式复核和第二意见。
+- **GLM 负责“判”**：只在两个候选僵持、或实体名/争议内容需要更强判断时使用。
+- 如果只愿意再接一家供应商：选 **Qwen**（397B 做复核、122B 做第二意见）；如果愿意接两家：加 **GLM-5** 做裁决。
+
+> “专业对口”不是指某个模型专门训练过 Minecraft 梗，而是指：中文母语级、能理解网络梗、能稳定按 JSON 输出、能守住占位符和术语约束。按这四项，国内候选里 Qwen 和 GLM 最接近；DeepSeek 仍是主力生成。
 
 ---
 
@@ -87,9 +104,10 @@
 |---|---|---|---|
 | 分诊（KEEP/MODIFY/REVIEW） | Qwen3.7-Flash 或 DeepSeek Flash | 非思考，temperature 0.1–0.2 | 只需判断，不需要创意 |
 | 邻键排序/证据摘要 | 本地 BM25/后缀匹配 | 不调用模型 | 确定性、零成本 |
+| 反馈解析/意图抽取 | Qwen3-8B（可选）或 Qwen3.7-Flash / DeepSeek Flash | 非思考，temperature 0 | 只做结构化抽取；结果必须人确认，不用它做最终裁决 |
 | 候选生成（MODIFY） | DeepSeek V4.1 Flash | 非思考或轻思考，temperature 0.6–0.8 | 每条给 1–2 个候选 |
 | 第二意见（REVIEW） | Qwen3.5-122B-A10B / GLM-5 | 非思考 | 只看分歧条目 |
-| 语义/格式复核 | Claude Haiku 5.5 或 Gemini 2.5 Flash-Lite | 非思考，temperature 0 | 回译/要点比对，不做最终裁决 |
+| 语义/格式复核 | Qwen3.5-397B-A17B | 非思考，temperature 0 | 回译/要点比对，不做最终裁决 |
 | 人工 | 人 | — | 看证据、定稿 |
 
 ### 5.2 按难度
@@ -118,7 +136,7 @@
 | 1000 条 | 4.0M | 200K | **$1.44** | $0.72 | **$0.15** |
 | 5000 条 | 20M | 1M | **$7.20** | $3.60 | **$0.73** |
 
-加上第二意见（10% 条目、同样 4K/200）和复核（20%），总成本通常仍 **< $2 / 1000 条**。真正的成本是人工：250 条 × 1–2 分钟 ≈ 4–8 小时。
+加上第二意见（10% 条目、同样 4K/200）和复核（20%），总成本通常仍 **< $2 / 1000 条**。语义复核用 Qwen3.5-397B-A17B：1000 条的 10% 约 **$0.09**，20% 约 **$0.18**。真正的成本是人工：250 条 × 1–2 分钟 ≈ 4–8 小时。
 
 **缓存优化**：把系统提示、风格手册、术语表放在请求最前面，保持稳定；DeepSeek 缓存命中价约为未命中的 1/50。邻键证据和条目放在后面。
 
@@ -139,7 +157,7 @@ model:    deepseek/deepseek-v4.1-flash-1017
 
 ### 7.2 加其他厂商
 
-需要在 DSH profile 中挂载对应的 LLM provider / 路由（例如 OpenAI 兼容端点），这属于 profile 配置变更，**本轮不改**。原则：
+需要在 DSH profile 中挂载对应的 LLM provider / 路由（例如 OpenAI 兼容端点），这属于 profile 配置变更，**本轮不改**。国内可选：阿里云百炼（Qwen）、智谱（GLM）、MiniMax、月之暗面（Kimi）、火山方舟（Doubao）、硅基流动（SiliconFlow，含 Qwen3-8B）。原则：
 
 - API key 放在 credentials/env，不写进仓库。
 - 在 `manifest.json` 记录 provider、模型 ID、解析到的实际版本。
@@ -169,6 +187,31 @@ DSH 用在：
 - `workflow` 按族并发、失败重试、结构化结果汇总。
 - `subagent` 对 `REVIEW` 条目做第二意见/调查（可带 grep/read 工具查历史）。
 - Web GUI 做人工评审与最终确认。
+
+### 7.4 意图解析与多模型协作
+
+**自然语言意图分析**是回炉流程的一部分：人用自然语言写“改这个术语、理由、补充、sfc/sfw 分别用什么”，系统需要把它变成结构化字段。这个环节可以：
+
+| 方案 | 适用 | 注意 |
+|---|---|---|
+| 纯模板/表单 | 人愿意按字段填 | 最可靠，但不满足“自然语言表达” |
+| 小模型抽取（Qwen3-8B） | 免费、量大、字段固定 | 8B 会漏字段/编字段；必须 JSON schema + 重试 + 人确认 |
+| 主力模型抽取（DeepSeek Flash 非思考） | 要求更稳、字段复杂 | 单次成本极低，但会占用主力配额 |
+| 小模型抽取 + 主力复核 | 高风险回炉 | 成本/延迟更高；只对争议/术语级修改使用 |
+
+Qwen3-8B 的判断：
+
+- 优点：SiliconFlow 官方页显示免费、128K 上下文、支持 JSON mode 和工具调用；做“把一句话拆成字段”足够。
+- 风险：免费额度/速率/模型下线不可控；8B 对歧义、长句、多动作容易漏；不要让它直接决定 `scope`、`sfc_value`、`sfw_value` 或最终译文。
+- 结论：**可以加入模型列表，但只能作为可选的“反馈解析/结构化”角色**，不能成为主流程的硬依赖；解析结果必须回显给人确认。
+
+多模型协作：
+
+- DSH 的 `subagent` / `workflow` 支持 `provider` + `model` 覆盖；把 Qwen 的 provider 挂到 profile 后，DeepSeek 编排 agent 就能把“复核/解析”任务派给 Qwen。
+- 不需要为“多模型”装插件；需要的是 provider 路由。
+- 如果“审校固定用 Qwen、生成固定用 DeepSeek”反复出现，可以做一个轻量 agent preset 固定角色和提示词；但 preset 不是模型路由的替代品。
+- 只有在需要新工具（如 `rework` 命令）或 Web 评审面板时才考虑插件。
+
 
 ---
 
@@ -204,6 +247,16 @@ DSH 用在：
 
 把每次评测写入 `runs/eval-YYYY-MM/model-eval.md`：模型版本、prompt 版本、样本集哈希、分数、失败案例。模型升级后重跑，不要凭记忆替换。
 
+### 8.5 反馈解析评测
+
+自然语言反馈解析是独立的评测项，不要和“翻译质量”混在一起。
+
+- 样本：20–30 条人工写的反馈，覆盖理由、补充、单条/全局范围、`sfc`、`sfw`、风险标记、歧义句。
+- 指标：字段准确率、漏字段、编造字段（必须为 0）、歧义识别率、人工修正率。
+- 通过标准：编造字段 0；有歧义的样本必须进入 `needs_clarification`；人确认后字段 100% 可执行。
+- 如果 Qwen3-8B 在歧义/多动作样本上漏字段，就把它降级为“草稿解析”，最终用 DeepSeek Flash 复核；不要为了省几分钱牺牲可追溯性。
+
+
 ---
 
 ## 9. 价格/版本刷新流程
@@ -230,13 +283,10 @@ DSH 用在：
 - DeepSeek 官方价格与模型说明：<https://api-docs.deepseek.com/quick_start/pricing>
 - DeepSeek 价格汇总（2026-11）：<https://benchlm.ai/deepseek/api-pricing>
 - Alibaba Cloud Model Studio 价格（Qwen 分档）：<https://www.alibabacloud.com/help/en/model-studio/model-pricing>
-- Google Gemini 价格（含 Flash-Lite / Flash 分档）：<https://cloud.google.com/model-garden/pricing>
-- Anthropic Claude 价格（Haiku 5.5 / 4.5）：<https://platform.claude.com/docs/en/about-claude/pricing>
+- SiliconFlow Qwen3-8B 模型页（免费额度/上下文/JSON 能力，按官方页）：<https://www.siliconflow.cn/models/Qwen%2FQwen3-8B>
 - GLM-5 价格（Vercel AI Gateway）：<https://vercel.com/ai-gateway/models/zai/glm-5>
 - MiniMax M2.1 价格：<https://futureagi.com/llm-cost-calculator/minimax/minimax-m2-1/>
 - Kimi K2.5 价格（Alibaba Cloud）：<https://www.alibabacloud.com/help/en/model-studio/model-pricing>
-- OpenAI 价格（GPT-5.4 mini/nano）：<https://openai.com/api/pricing/>
 - 中文创意写作横评（非官方，参考）：<https://www.xsctbench.com/testcase/l_creative_004>
-- LLM 翻译 API 对比（Gemini Flash 性价比）：<https://www.edenai.co/post/best-machine-translation-apis>
 
 > 价格与榜单都可能随时变化；本文的“推荐”是方法 + 当前快照，不是永久结论。

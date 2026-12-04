@@ -7,6 +7,7 @@
 
 配套文档：
 
+- [TLDR.md](./TLDR.md)：一页版：形态、当前进度、下一步、必知事项。
 - [STYLE_PLAYBOOK.md](./STYLE_PLAYBOOK.md)：从历史数据总结出的风格、术语与决策矩阵。
 - [MODEL_ROUTING.md](./MODEL_ROUTING.md)：低成本/高性价比模型调研与路由建议。
 - [VALIDATION.md](./VALIDATION.md)：确定性校验规则，以及对现有语料的审计结果。
@@ -50,20 +51,24 @@
 
 | 类别 | 数量 | 说明 |
 |---|---:|---|
-| `new`：目标 `zh_cn` 有、`zh_meme` 没有 | **250** | 本次要处理；**不等于 26.4 新内容**，见下方说明 |
-| `changed_zh`：两边都有、官方中文变了 | **0** | 本次没有官方译文变更 |
-| `changed_en`：两边都有、英文原文变了 | **312** | 绝大多数是大小写、引号、冠词、标点等修饰性变化；中文未变，通常不需要重译 |
+| `new`：目标 `zh_cn` 有、`zh_meme` 没有 | **250** | 本次要处理；**不等于“26.4 全新内容”**，见下方说明 |
+| `changed_zh`：两边都有、官方中文变了 | **unknown（当前抓取差异 0；无 pinned base）** | 26.3 与 26.4 当前抓取的 `zh_cn` 解析到同一对象；`assetIndex` 是版本区间，旧版本的 `zh_cn` 会滚动更新，**不能据此认为 26.4 没改官方中文**。真正计算需要固定的 base `zh_cn` 快照。 |
+| `changed_en`：两边都有、英文原文变了 | **312** | 绝大多数是大小写、引号、冠词、标点等修饰性变化；当前抓取的 `zh_cn` 未变，通常不需要重译（历史是否变过需 pinned base） |
 | `removed`：`zh_meme` 有、目标 `zh_cn` 没有 | **101** | 历史上一直保留的兼容键；**不要自动删除** |
 | `en_only`：目标 `en_us` 有、`zh_cn` 没有 | **2** | `potion.potency.0`、`selectWorld.gameMode.spectator.line2`，值为空；跳过 |
 
 > 注意：这是 `26.4-rc-1` 快照。正式版可能再变；每次换版本都要重跑，不要复用本次数字。
 >
-> **重要口径**：`new` 只表示“相对 `zh_meme` 缺失”，不等于“目标版本新内容”。26.4-rc-1 的 250 条**全部已在 26.3 的 `zh_cn` 中存在**（两个版本的 `zh_cn` 文件哈希相同，都是 `a89aca01…`），但 26.3 的 `en_us` 里没有这些键（26.3：`en_us` 8559 / `zh_cn` 8803）。它们属于“中文先行、英文未跟上”，被类似 `scripts/filter_enus_nonexist.py` 的逻辑挡掉了；26.4 的 `en_us` 补齐到 8805 后才变成可处理。
+> **重要口径（已修正）**：`new` 只表示“相对 `zh_meme` 缺失”，不等于“目标版本新内容”。这 250 条在当前抓取的 26.3 `zh_cn` 中也存在，但 **不能** 据此推断它们在 26.3 发布时就存在、也不能推断是“中文先行”：Minecraft 的 `assetIndex` 是**版本区间映射**，26.3 的 `zh_cn` 会滚动更新，可能包含 26.4 的字符串。
+>
+> 能确认的是：
+> - 26.3 `client.jar` 的 `en_us` 没有这 250 条；26.4 的 `en_us` 有 → 它们是“目标版本新增英文键”。
+> - 26.3 发布时的 `zh_cn` 是否已有它们，**未知**；当前 26.3 抓取不能作为历史证据。
 >
 > 因此：
-> - 不要把这 250 条当成 26.4 的新世界观内容来重新设定术语；
-> - 风格基线仍是 26.3 的 `zh_cn` 与既有 `zh_meme`；
-> - `diff.json` 应记录 `origin`：`translation_ahead`（中文先行）或 `missed`（英文已有但上次漏掉），便于统计和复盘。
+> - 术语基线用**目标版本**的 `zh_cn`，不要用“26.3 历史”叙事；
+> - `origin` 默认 `new_en_unknown_zh`；只有拿到 base 版本当时的 `zh_cn` 快照，才能判断 `translation_ahead` / `missed`；
+> - `changed_zh` 没有 pinned base snapshot 时应标 `unknown`，不要直接写 0。
 
 ### 2.2 现有语料的规模
 
@@ -73,7 +78,20 @@
 - `kept.csv`：2535 条，`zh_meme == zh_cn`。
 - 另有 101 条 `zh_meme` 键在目标 `zh_cn` 中不存在（兼容保留）。
 
+> `data/26.3/` 的 CSV 也依赖当时抓取的 `zh_cn`；如果它不是固定快照，重新生成可能因 `assetIndex` 滚动而变化。做历史对比前先确认哈希。
+
 整体改写率约 **70.4%**。这个数字只能说明“项目整体偏向改写”，**不能当作新版本的 KPI**；不同键族的差异极大（详见风格手册的决策矩阵）。
+
+### 2.3 `assetIndex` 是滚动映射（会改变框架行为）
+
+Minecraft 的 `assetIndex` 编号对应一个**版本区间**，不是单个版本。后果：
+
+- `en_us` 来自该版本固定的 `client.jar`，是稳定快照；`zh_cn` 来自 `assetIndex`，**会随区间滚动更新**。
+- 今天抓 26.3 的 `zh_cn`，可能已经包含 26.4.x 的新字符串；不能用它推断 26.3 发布时的状态。
+- `changed_zh` 只有在**base 版本的 `zh_cn` 快照被固定**时才有意义；否则只能标 `unknown`。
+- `make_table.py` 对旧版本生成的历史表也可能随 `assetIndex` 滚动而变化；做过 baseline 的 CSV 必须记录抓取时间/哈希，不能假定可复现。
+- 因此框架必须把“抓取时的 `assetIndex` id/sha1 + `zh_cn` sha1”写入 `manifest.json`，并把 base `zh_cn` 存到 `data/<base>/zh_cn.json` 或 `cache/`；之后不再重新抓旧版本当历史。
+- 注意：当前 `data/` 是 `.gitignore` 的本地目录。如果 base 快照需要跨机器/CI 复现，必须把它归档到可追踪的位置（或 CI artifact），否则别人无法计算可信的 `changed_zh`。
 
 ---
 
@@ -82,7 +100,8 @@
 ```
 ┌──────────────────────────────────────────────────────────────────┐
 │ 0. 冻结输入                                                       │
-│    target version / base commit / en_us & zh_cn hashes           │
+│    target version / base commit / assetIndex id+sha1 / zh_cn    │
+│    snapshot hashes（旧版本 zh_cn 不可重抓）                     │
 └──────────────────────────────┬───────────────────────────────────┘
                                ▼
 ┌──────────────────────────────────────────────────────────────────┐
@@ -154,6 +173,46 @@ python scripts/apply.py runs/26.4-rc-1 --write
 python scripts/audit.py runs/26.4-rc-1
 ```
 
+### 3.2 回炉支线
+
+触发条件（任一）：
+
+- 人在 `review.csv` 把 `decision` 设为 `rework`；
+- 人在 `feedback` 里写了需要改术语、改范围、加 `sfc`/`sfw` 变体、或标记风险的意见；
+- `term_revisions.json` 新增了一条 `approved` 的术语修订。
+
+流程：
+
+```bash
+# 1) 把自然语言反馈解析成结构化意图（结果必须人确认）
+python scripts/parse_feedback.py runs/26.4-rc-1
+
+# 2) 计算影响面：精确值、键族、术语索引、语义邻键、人工补充
+python scripts/rework.py runs/26.4-rc-1 --revision TR-2026-12-001
+
+# 3) 对需要上下文改写的条目重新生成（机械替换可跳过生成）
+python scripts/generate.py runs/26.4-rc-1 --rework
+
+# 4) 回炉专用校验：术语残留、覆盖齐全、占位符、sfc/sfw 冲突
+python scripts/validate.py runs/26.4-rc-1 --rework
+
+# 5) 人工复核 rework-review.csv 后，合并回 decisions
+python scripts/finalize_review.py runs/26.4-rc-1 --rework
+
+# 6) 应用（主文件 + 两个覆盖层）
+python scripts/apply.py runs/26.4-rc-1 --write
+
+# 7) 审计：影响面是否全覆盖、是否还有旧术语、是否幂等
+python scripts/audit.py runs/26.4-rc-1 --rework
+```
+
+注意：
+
+- `parse_feedback.py` 只做“自然语言 → 结构化意图”，不做最终翻译；`confirmed_by_human=false` 时，后续步骤只能生成草案。
+- `rework.py` 的 `affected_keys` 不完整时，`validate.py --rework` 必须报 `ERROR`，不能“差不多就行”。
+- 回炉不是“重跑整批”，只处理影响面 + 人指定的额外 key；未受影响的条目不应被无谓改写。
+
+
 ---
 
 ## 4. 数据契约
@@ -186,6 +245,8 @@ tools/lang_update/
     finalize_review.py
     apply.py
     audit.py
+    parse_feedback.py       # 自然语言反馈 -> 结构化意图
+    rework.py               # 术语修订/打回的影响面与回炉任务
   data/
     26.3/
       memified.csv
@@ -202,6 +263,13 @@ tools/lang_update/
       candidates.jsonl       # LLM 候选
       validation.json        # 确定性校验结果
       review.csv             # 人工评审表（可编辑）
+      feedback.jsonl         # 人工自然语言反馈（原始）
+      parsed_feedback.jsonl  # 解析后的意图 + 人工确认
+      affected.json          # 术语修订/打回的影响面
+      candidates-rework.jsonl
+      rework-review.csv      # 回炉条目的复核表
+      term_revisions.json    # 术语修订台账
+      validation-rework.json
       decisions.json         # 最终决策（apply 的唯一输入）
       apply-report.md        # 变更摘要、冲突、sfc/sfw 增量
       metrics.json           # 成本、通过率、人工耗时
@@ -227,21 +295,30 @@ tools/lang_update/
   "vanilla": {
     "en_us_sha1": "...",
     "zh_cn_sha1": "...",
-    "client_sha1": "..."
+    "client_sha1": "...",
+    "asset_index": {
+      "id": "36",
+      "sha1": "5bca3224cd0dd8bfb3033b730ae2d004e4f4032d",
+      "base_id": "34",
+      "base_sha1": "5f17bbc481450244cde803db58ecfc9c7fae2bc1"
+    }
   },
+  "base_zh_cn_sha1": null,
   "counts": {
     "new": 250,
-    "changed_zh": 0,
+    "changed_zh": null,
+    "changed_zh_status": "unknown_no_base_snapshot",
     "changed_en": 312,
     "removed": 101,
     "en_only": 2
   },
   "models": [
     {"role": "generate", "id": "deepseek-v4.1-flash", "route": "tokenplus/deepseek/deepseek-v4.1-flash-1017"},
-    {"role": "adjudicate", "id": "qwen3.5-122b-a10b", "route": "optional"}
+    {"role": "adjudicate", "id": "qwen3.5-122b-a10b", "route": "optional"},
+    {"role": "extract_intent", "id": "qwen3-8b", "route": "siliconflow/Qwen/Qwen3-8B", "optional": true}
   ],
-  "prompt_version": "meme-v1.0",
-  "tool_versions": {"make_table": "current", "diff": "draft"}
+  "prompt_version": "meme-v1.1",
+  "tool_versions": {"make_table": "current", "diff": "draft", "parse_feedback": "draft", "rework": "draft"}
 }
 ```
 
@@ -251,13 +328,20 @@ tools/lang_update/
 {
   "schema": 1,
   "target": "26.4-rc-1",
+  "base": "26.3",
+  "base_snapshot": {
+    "zh_cn_sha1": null,
+    "pinned": false
+  },
+  "changed_zh_status": "unknown",
   "new": [
     {
       "key": "block.minecraft.calcite_slab",
       "en_us": "Calcite Slab",
       "zh_cn": "方解石台阶",
       "en_in_base": false,
-      "origin": "translation_ahead",
+      "zh_in_base": null,
+      "origin": "new_en_unknown_zh",
       "family": "block",
       "action_hint": "MODIFY"
     }
@@ -279,8 +363,15 @@ tools/lang_update/
 字段约定：
 
 - `family`：键的稳定前缀或语义族，如 `block`、`item`、`subtitles`、`mco`、`narration`。
-- `en_in_base`：基线版本的 `en_us` 是否已有该键。`false` 表示“中文先行”。
-- `origin`：`translation_ahead`（中文先行、英文后补）、`missed`（英文已有但上次漏掉）、`new`（目标版本才出现）。
+- `en_in_base`：基线版本的 `en_us` 是否已有该键。
+- `zh_in_base`：基线版本的 `zh_cn` 是否已有该键；没有 pinned base 快照时为 `null`，不能猜。
+- `origin`：
+  - `new_en_unknown_zh`：英文在 base 不存在、目标存在；中文历史未知（本次 250 条的默认）。
+  - `translation_ahead`：base `zh_cn` 已有、base `en_us` 没有。
+  - `missed`：base `en_us` / `zh_cn` 都有、但 `zh_meme` 漏了。
+  - `new`：base 两种语言都没有、目标才有。
+  - `unknown`：没有 base 快照，无法分类。
+- `changed_zh_status`：`known`（有 pinned base）或 `unknown`（只能比对当前抓取，不能当历史结论）。
 - `action_hint`：机器按历史率给出的**建议**，不是决策；人工评审可覆盖。
 - `changed_en` 默认 `action = "none"`；只有英文语义变化且中文需要跟随时，才升级为候选。
 - `removed` 默认 `compat = "retain"`；只有确认目标版本不再需要时才改为 `drop`。
@@ -300,7 +391,7 @@ tools/lang_update/
   "confidence": 0.92,
   "flags": [],
   "model": "deepseek-v4.1-flash",
-  "prompt_version": "meme-v1.0"
+  "prompt_version": "meme-v1.1"
 }
 ```
 
@@ -312,20 +403,24 @@ tools/lang_update/
 
 ### 4.5 `review.csv`
 
-列固定，人只改 `decision`、`final_zh_meme`、`reviewer`、`notes`：
+列固定，人主要改 `decision`、`final_zh_meme`、`sfc_value`、`sfw_value`、`feedback`、`reviewer`、`notes`：
 
 ```csv
-key,family,en_us,zh_cn,proposed,status,decision,final_zh_meme,confidence,flags,reviewer,notes
-block.minecraft.calcite_slab,block,Calcite Slab,方解石台阶,凯尔希半砖,MODIFY,accepted,凯尔希半砖,0.92,,,
-entity.minecraft.frostbite,entity,Frostbite,冻尸,,REVIEW,pending,,0.4,"entity_name,one_off",,
+key,family,en_us,zh_cn,proposed,status,decision,final_zh_meme,sfc_value,sfw_value,confidence,flags,feedback,term_revision_id,reviewer,notes
+block.minecraft.calcite_slab,block,Calcite Slab,方解石台阶,凯尔希半砖,MODIFY,accepted,凯尔希半砖,,,0.92,,,,,
+entity.minecraft.frostbite,entity,Frostbite,冻尸,,REVIEW,pending,,,,0.4,"entity_name,one_off",,,,
 ```
 
 约定：
 
-- `decision`：`accepted | edited | rejected | pending`。
-- `final_zh_meme`：`accepted` 时可留空（取 `proposed`）；`edited` 时必填；`rejected` 时留空并回退到 `zh_cn`。
+- `decision`：`accepted | edited | rejected | rework | pending`；`rework` 表示“打回重做”，进入回炉队列，不直接写 `decisions.json`。
+- `final_zh_meme`：`accepted` 时可留空（取 `proposed`）；`edited` 时必填；`rejected` / `rework` 时留空。
+- `sfc_value` / `sfw_value`：可选。非空时作为该 key 的显式覆盖，优先于 `filters.json` 的全局替换；`sfc`、`sfw` 可以同时存在。
+- `feedback`：**人工自然语言意见**。理由、补充、范围、`sfc`/`sfw` 要求都可以写在这里；`parse_feedback.py` 会解析成结构化字段，解析结果必须人确认。
+- `term_revision_id`：如果这条修改属于某个术语修订，填 `term_revisions.json` 的 id；用于影响面追踪。
 - `REVIEW` 未裁决前不得进入 `decisions.json`。
 - 不覆盖旧译文：如果键已存在且值不同，`notes` 必须写明“为什么改”。
+- `notes` 给人看；`feedback` 给解析器看。不要把 `sfc`/`sfw` 变体只写在 `notes` 里，程序读不到。
 
 ### 4.6 `decisions.json`
 
@@ -339,12 +434,20 @@ entity.minecraft.frostbite,entity,Frostbite,冻尸,,REVIEW,pending,,0.4,"entity_
     "block.minecraft.calcite_slab": {
       "value": "凯尔希半砖",
       "source": "MODIFY",
-      "decision": "accepted"
+      "decision": "accepted",
+      "sfc_value": null,
+      "sfw_value": null,
+      "term_revision_id": null,
+      "feedback_id": null
     },
     "entity.minecraft.frostbite": {
       "value": "冻尸",
       "source": "KEEP",
-      "decision": "accepted"
+      "decision": "accepted",
+      "sfc_value": null,
+      "sfw_value": null,
+      "term_revision_id": null,
+      "feedback_id": null
     }
   }
 }
@@ -355,6 +458,127 @@ entity.minecraft.frostbite,entity,Frostbite,冻尸,,REVIEW,pending,,0.4,"entity_
 > `apply` 是 merge，不是 replace：`decisions.json` 覆盖目标 `zh_cn` 的键；`zh_meme` 中不在目标 `zh_cn` 的 101 条兼容键默认保留。只有显式 `drop` 才删除。
 >
 > sfc/sfw 的“全量重建”指重新计算 active 映射；`add.json` 中不在主文件的旧兼容键默认保留，除非显式清理。
+>
+> 显式 `sfc_value` / `sfw_value` 优先于术语级映射，也优先于 `filters.json` 的全局子串替换；同一个 key 可以同时有 `sfc` 和 `sfw` 两个覆盖，分别写入 `lang_sfc/add.json` 与 `lang_sfw/add.json`，互不覆盖。
+>
+> `apply` 只从 `decisions.json` 取译文值；`term_revisions.json` 只用于状态、审计和回炉默认值。不要指望 `apply` 自动把术语映射铺到所有 key。
+
+### 4.7 `feedback.jsonl` 与 `parsed_feedback.jsonl`
+
+人工复核时，人可以直接写自然语言（理由、补充、范围、`sfc`/`sfw` 要求）。`review.csv` 的 `feedback` 列是入口，先写入 `feedback.jsonl`（原始记录：`feedback_id`、`key`、`comment`、`source`、`reviewer`、`timestamp`）；`parse_feedback.py` 再输出 `parsed_feedback.jsonl`（结构如下，保留 `comment` 原文）。**原始自然语言与解析结果都保留**，便于追溯。
+
+```json
+{
+  "feedback_id": "fb-2026-12-001",
+  "key": "block.minecraft.example",
+  "source": "review.csv",
+  "comment": "人工写的原话：为什么改、补充什么、影响哪些范围、sfc/sfw 分别用什么",
+  "parsed": {
+    "actions": ["edit", "term_change", "scope", "sfc", "sfw", "risk"],
+    "final_zh_meme": "候选最终值，或 null",
+    "rationale": "改写/打回的理由，一两句",
+    "supplement": "补充说明（风险、范围、例外）",
+    "term": {"old": "红石", "new": "赤石"},
+    "scope": "entry|family|term|global",
+    "target_modules": ["main", "sfc", "sfw"],
+    "sfc_value": "可选的 sfc 覆盖值，或 null",
+    "sfw_value": "可选的 sfw 覆盖值，或 null",
+    "risk_flags": ["real_person", "deceased", "controversial", "legal", "nsfw", "nsfc"],
+    "needs_clarification": ["需要人再确认的问题"],
+    "confidence": 0.0
+  },
+  "confirmed_by_human": false,
+  "reviewer": "reviewer-id",
+  "timestamp": "2026-12-04T13:00:00+08:00"
+}
+```
+
+规则：
+
+- `comment` 是唯一允许自由文本的字段；`parsed` 必须来自解析器，不得由人手工伪造。
+- 解析器**不得发明** `sfc_value` / `sfw_value` / `scope`；原文没说的，填 `null`，并在 `needs_clarification` 里问。
+- `confirmed_by_human = false` 时，回炉流程只能生成待确认草案，不能写 `decisions.json`。
+- `rationale` 与 `supplement` 分开：前者是“为什么”，后者是“还有什么要求/风险/例外”。
+- 一条反馈可以触发多个动作（例如“改名 + 全局范围 + sfw 变体 + 风险标记”），但每个动作都要能落到结构化字段。
+- 解析是“自然语言意图分析”，不是最终裁决；人确认后才算数。
+
+### 4.8 `term_revisions.json`
+
+术语级修改（例如“红石 → 赤石”）必须有台账，否则无法回滚、无法解释、无法复用。
+
+```json
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "TR-2026-12-001",
+      "old_term": "红石",
+      "new_term": "赤石",
+      "scope": "global",
+      "keys": [],
+      "rationale": "为什么这个术语要改",
+      "supplement": "适用范围、例外、风险说明",
+      "sfc_map": {"红石": "赤石"},
+      "sfw_map": {"红石": "赤石"},
+      "risk_flags": [],
+      "status": "draft|approved|applied|rolled_back",
+      "round": 1,
+      "max_rounds": 3,
+      "affected_keys": [],
+      "approved_by": null,
+      "created_at": "2026-12-04T13:00:00+08:00",
+      "applied_at": null
+    }
+  ]
+}
+```
+
+规则：
+
+- `scope`：`entry`（单键）、`family`（键族/前缀）、`term`（术语但由影响面决定）、`global`（所有出现处）。
+- `keys` 只在 `scope=entry|family` 时使用；`global/term` 由 `rework.py` 计算 `affected_keys`。
+- `sfc_map` / `sfw_map` 是生成阶段的术语级默认映射；**`apply` 不直接使用它们**，每个受影响 key 的最终值仍必须出现在 `decisions.json` 的 `sfc_value` / `sfw_value` 里。
+- `round` / `max_rounds` 用于防止回炉打转；超过上限必须人工决定“接受现状/换方向/回滚”，不能无限重试。
+- 只有 `status=approved` 才能进入 `apply`；`applied` 后保留历史，不回改旧记录。
+- 回滚通过新建一条反向 revision 完成，不要原地改旧记录。
+
+### 4.9 `affected.json` 与 `rework-review.csv`
+
+`rework.py` 输出影响面；每一条都要说明“为什么被算进来”，避免 AI 漏项或扩大化。
+
+```json
+{
+  "revision_id": "TR-2026-12-001",
+  "items": [
+    {
+      "key": "block.minecraft.example",
+      "match": "exact_value|key_slug|lexicon|neighbor|human_hint",
+      "action": "mechanical|rewrite|review|no_change",
+      "main_current": "当前 zh_meme 值",
+      "proposed": null,
+      "sfc_value": null,
+      "sfw_value": null,
+      "reason": "为什么受影响"
+    }
+  ]
+}
+```
+
+`rework-review.csv` 列：
+
+```csv
+key,en_us,zh_cn,current,proposed,sfc_value,sfw_value,action,decision,reviewer,notes
+```
+
+规则：
+
+- `match=exact_value|key_slug` 的覆盖必须 **100%**；`neighbor` / `human_hint` 是补充，不是漏项借口。
+- `action=no_change` 必须写理由（例如“这是引用/专名/官方术语，不跟随本次改名”）。
+- `action=mechanical` 只适用于“术语是独立词、替换不改变语法”的情况；仍要跑校验。
+- `action=rewrite` 必须由 AI 结合上下文改写，人复核；不能直接全局替换。
+- `decision=pending` 的条目不得进入 `decisions.json`。
+- `sfc_value` / `sfw_value` 为空表示“不覆盖”；非空表示“这个 key 的覆盖值”，优先于术语映射。
+
 
 ---
 
@@ -371,7 +595,7 @@ entity.minecraft.frostbite,entity,Frostbite,冻尸,,REVIEW,pending,,0.4,"entity_
 
 ### 5.2 评审状态
 
-`pending → accepted / edited / rejected`。只有 `accepted` 与 `edited` 能进入 `decisions.json`。
+`pending → accepted / edited / rejected / rework`。只有 `accepted` 与 `edited` 能进入 `decisions.json`；`rework` 进入回炉支线，处理完再回到 `accepted/edited/rejected`。
 
 ### 5.3 理由码
 
@@ -382,6 +606,9 @@ entity.minecraft.frostbite,entity,Frostbite,冻尸,,REVIEW,pending,,0.4,"entity_
 - `placeholder_risk`、`multiline`、`format_code`
 - `entity_name`、`proper_noun`、`legal_text`
 - `nsfw_risk`、`needs_sfc`、`needs_sfw`
+- `real_person`、`deceased`、`controversial`
+- `term_change`、`scope_family`、`scope_global`
+- `sfc_override`、`sfw_override`、`feedback_unconfirmed`
 - `conflict_with_existing`、`official_is_pun`
 
 ---
@@ -392,7 +619,8 @@ entity.minecraft.frostbite,entity,Frostbite,冻尸,,REVIEW,pending,,0.4,"entity_
 |---|---|---|---|
 | G1 分诊 | 候选生成前/后 | 所有 `REVIEW`；按族抽 10% 的 `KEEP` | 该键不进入生成或留在 REVIEW |
 | G2 候选 | 候选生成后 | 所有 `MODIFY` 的最终值、理由、证据键 | 改为 `KEEP` 或重写 |
-| G3 应用 | `apply` 前 | `git diff`、校验报告、sfc/sfw 增量 | 回退本次 `apply` |
+| G2R 回炉 | 影响面生成后 | 解析后的意图是否确认；`affected` 是否完整；`sfc`/`sfw` 覆盖；风险是否签核 | 补影响面、改 scope、退回重解析 |
+| G3 应用 | `apply` 前 | `git diff`、校验报告、sfc/sfw 增量、`term_revisions` 状态 | 回退本次 `apply` |
 | G4 发布 | 构建后 | 键集合、构建成功、抽样进游戏、sfc/sfw 开关 | 不发版 |
 
 建议的抽检比例（不是硬性规定）：
@@ -412,6 +640,10 @@ entity.minecraft.frostbite,entity,Frostbite,冻尸,,REVIEW,pending,,0.4,"entity_
 | 术语一致率 | ≥ 95% | 同族后缀、颜色、木材、生物名与历史一致 |
 | 人工接受率 | 记录，不设硬指标 | `accepted+edited / proposed MODIFY`，用于评估模型 |
 | 人工改写率 | 记录 | `edited / reviewed`，高说明候选需要更强约束 |
+| 回炉影响面覆盖 | 100% | `exact_value` + `key_slug` 必须全覆盖；邻键/人工补充另记 |
+| 自然语言解析确认率 | 100% | 未确认的 `parsed` 不得进入回炉 |
+| sfc/sfw 覆盖 | 100% | 人要求覆盖的 key 必须在对应 `add.json` 中 |
+| 术语残留 | 0 | 在已批准 scope 内，主文件不得残留旧术语（allowlist 除外） |
 | REVIEW 率 | 记录 | 过高说明检索/提示词不足；过低可能过度自信 |
 | 成本 | 记录 | 每次 `runs/<version>/metrics.json` |
 | 人工耗时 | 记录 | 分钟/键，按族统计 |
@@ -430,7 +662,10 @@ DSH 适合做“编排 + 评审界面”，不适合把每个键都包成一个�
 | 难题 | DSH `subagent` | 只对 `REVIEW` 或低置信度条目做第二意见；可指定不同模型 |
 | 批量生成 | Python + 模型 API（JSON mode） | 20–30 条/请求，稳定、便宜、可缓存；不要一条一个 agent |
 | 确定性校验 | Python | 不经过模型，保证可重复 |
-| 人工评审 | DSH Web GUI + `review.csv` | 人看证据、改最终值、留理由 |
+| 反馈解析 | 小模型 + JSON schema + 人工确认 | 自然语言 → 结构化意图；可选 Qwen3-8B，不能用它做最终裁决 |
+| 回炉影响面 | Python `rework.py` | 精确值/键族/术语索引/邻键；AI 只负责上下文改写 |
+| 多模型路由 | profile provider + `subagent` / `workflow` 的 model override | DeepSeek 编排、Qwen 复核；不需要为换模型装插件 |
+| 人工评审 | DSH Web GUI + `review.csv` / `rework-review.csv` | 人看证据、写自然语言反馈、改最终值、留理由 |
 
 ### 8.1 工作流草图
 
@@ -465,6 +700,12 @@ tokenplus/deepseek/deepseek-v4.1-flash-1017
 
 即 DeepSeek V4.1 Flash。要使用其他厂商，需要在 profile 中挂载对应的 LLM provider / 路由；这属于 DSH 配置变更，不在本轮范围内。模型对比与接入建议见 [MODEL_ROUTING.md](./MODEL_ROUTING.md)。
 
+多模型协作的实现方式：
+
+- **DeepSeek 调 Qwen**：不需要插件。先在 profile 挂 Qwen provider，再由 `subagent` / `workflow` 的 `provider` + `model` 参数指定；编排 agent 仍是 DeepSeek。
+- **固定角色**：如果“审校 agent 永远用 Qwen、生成 agent 永远用 DeepSeek”这种模式反复使用，可以做一个轻量 agent preset，固定 persona、提示词和工具；但模型路由仍属于 profile 配置，preset 不是“换模型”的必需品。
+- **插件**：只有需要新工具（如 `rework` 一键命令）或 Web 评审面板时才需要。当前阶段不建议为“多模型”单独装插件，先把 provider 路由和脚本接口稳定下来。
+
 ---
 
 ## 9. 迁移路径
@@ -480,8 +721,9 @@ tokenplus/deepseek/deepseek-v4.1-flash-1017
 ### Phase 1：只读差异器
 
 - 新增 `scripts/diff.py`：输出五类差异；缓存 vanilla；不写 `zh_meme`。
+- 必须记录/校验 `assetIndex` id+sha1 与 base `zh_cn` 快照；没有 base 快照时，`changed_zh` 标 `unknown`，不要写 0。
 - `scripts/gen_diff.py` 保留，内部改为调用 `scripts/diff.py` 的 `new` 桶。
-- 验收：26.4-rc-1 得到 250 / 0 / 312 / 101 / 2；重复执行结果一致。
+- 验收：26.4-rc-1 得到 250 / changed_zh=unknown（或有 pinned base 时的值）/ 312 / 101 / 2；重复执行结果一致。
 
 ### Phase 2：校验器
 
@@ -495,17 +737,20 @@ tokenplus/deepseek/deepseek-v4.1-flash-1017
 - 用 100 条历史键做盲测：隐藏 `zh_meme`，让模型生成，人工评分。
 - 验收：格式通过率 100%；人工接受率 ≥ 70%；单键成本可核算。
 
-### Phase 4：评审与应用
+### Phase 4：评审、回炉与应用
 
 - `review.csv` + `scripts/finalize_review.py`；`scripts/apply.py` 只读 `decisions.json`。
+- 新增 `scripts/parse_feedback.py`：自然语言反馈 → 结构化意图，结果必须人工确认。
+- 新增 `scripts/rework.py`：术语修订/打回的影响面 + `rework-review.csv`。
+- `decisions.json` 支持 per-key `sfc_value` / `sfw_value`；`apply` 写主文件 + 两个覆盖层。
 - sfc/sfw 改为全量重建，而不是只看本次 pending。
-- 验收：`apply` 幂等；重复执行不产生额外 diff；sfc/sfw 可复现。
+- 验收：`apply` 幂等；重复执行不产生额外 diff；sfc/sfw 可复现；`exact_value` + `key_slug` 影响面 100% 覆盖。
 
 ### Phase 5：CI 与回归
 
-- CI 增加：JSON 可解析、键集合、占位符、构建。
-- 维护一组“黄金样例”（含 KEEP、MODIFY、REVIEW、格式陷阱）。
-- 验收：PR 上能自动拦截格式错误和键缺失。
+- CI 增加：JSON 可解析、键集合、占位符、构建、per-key 覆盖一致性。
+- 维护一组“黄金样例”（含 KEEP、MODIFY、REVIEW、格式陷阱、回炉）。
+- 每次术语修订后重跑黄金样例和受影响族；验收：PR 上能自动拦截格式错误、键缺失、旧术语残留和覆盖冲突。
 
 ---
 
@@ -523,18 +768,27 @@ tokenplus/deepseek/deepseek-v4.1-flash-1017
 | 模型幻觉键 | 输出不存在的 key 或证据键 | 校验键集合；证据键必须存在 |
 | 未审先应用 | 直接 merge 模型输出 | `apply` 只读 `decisions.json`；`REVIEW` 阻断 |
 | 版本漂移 | RC 与正式版不同 | 每次更新重跑；manifest 记录哈希 |
+| `assetIndex` 滚动 | 旧版本 `zh_cn` 被抓取时已含新字符串，历史对比失真 | 记录 `assetIndex` id/sha1 + `zh_cn` sha1；base 快照落盘；没有快照就把 `changed_zh` 标 unknown |
+| 自然语言反馈被误解 | 把“只改这一条”理解成“全局改名” | 解析结果必须人确认；`scope`/`needs_clarification` 明确列出 |
+| 回炉影响面漏项 | 只 grep 旧词，漏掉语义相关但文本不含旧词的 key | `exact_value` + `key_slug` 硬覆盖；`neighbor`/`human_hint` 补充；人工可追加 |
+| sfc/sfw 覆盖冲突 | 术语级映射与 per-key 覆盖不一致 | 明确优先级：per-key > term map > global filter；冲突报 ERROR |
+| 真实人物/争议内容 | 主文件用了有法律/舆论风险的梗 | `real_person`/`deceased`/`controversial` 风险码；必须人工签核 + 对应覆盖层 |
+| 回炉打转 | 改了又改，没有收敛 | revision `status` + 轮次上限；每轮必须减少未决项或记录原因 |
 
 ---
 
 ## 11. 一个版本的“完成”定义
 
-- [ ] `manifest.json` 记录目标版本、基线 commit、语言文件哈希、模型与提示词版本。
-- [ ] `diff.json` 五类差异齐全；`new` 数量与 `zh_cn` / `zh_meme` 键差一致。
+- [ ] `manifest.json` 记录目标版本、基线 commit、`assetIndex` id/sha1、`en_us`/`zh_cn` 哈希、模型与提示词版本。
+- [ ] `diff.json` 五类差异齐全；`new` 数量与 `zh_cn` / `zh_meme` 键差一致；`changed_zh` 有 pinned base 或明确标 `unknown`。
 - [ ] 每个 `new` 键都有 `candidates` 与人工 `decision`。
 - [ ] 所有 `REVIEW` 已裁决；没有 `pending`。
 - [ ] `scripts/validate.py` 的 `ERROR` 为 0；`WARN` 已逐条解释。
 - [ ] `zh_meme.json` 已按既有格式（4 空格、`sort_keys`、UTF-8 不转义）写回。
 - [ ] `lang_sfc/add.json`、`lang_sfw/add.json` 已从全量 `zh_meme` 重建并审计。
+- [ ] 如有回炉：`feedback` 已解析且 `confirmed_by_human=true`；`term_revisions` 状态为 `applied`。
+- [ ] 如有回炉：`exact_value` + `key_slug` 影响面 100% 覆盖；`rework-review.csv` 无 `pending`。
+- [ ] 如有回炉：人要求的 `sfc`/`sfw` 覆盖均已写入对应 `add.json`，且无旧术语残留。
 - [ ] `node preset_build.js` 构建通过；至少一个预设包能加载。
 - [ ] 抽样进游戏检查：方块名、字幕、进度、命令输出、好友/举报界面。
 - [ ] `metrics.json` 记录成本、接受率、改写率、人工耗时。

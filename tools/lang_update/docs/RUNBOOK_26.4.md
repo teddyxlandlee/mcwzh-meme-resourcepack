@@ -16,12 +16,12 @@
 | `zh_cn` 键数 | 26.3: 8803 → 26.4-rc-1: **8803** |
 | `zh_meme` 键数 | **8654** |
 | 缺失键（`zh_cn` 有、`zh_meme` 无；`new` 桶） | **250** |
-| 官方中文变化（两边都有） | **0** |
+| 官方中文变化（两边都有） | **unknown（当前抓取差异 0；不可证明历史）** |
 | 英文原文变化（两边都有） | **312** |
 | 从目标 `zh_cn` 消失、但 `zh_meme` 仍保留 | **101** |
 | 只有英文、没有中文 | **2**（空值） |
 
-> **口径提醒**：这 250 条不是 26.4 的新内容。26.4-rc-1 的 `zh_cn` 与 26.3 **哈希相同**（`a89aca01fd0955d28441b062821040acb7233902`），250 条全部已在 26.3 的 `zh_cn` 中；但 26.3 的 `en_us` 只有 8559 键，没有它们的英文，被 `scripts/filter_enus_nonexist.py` 一类“英文不存在就过滤”的逻辑挡掉了。26.4 的 `en_us` 补齐到 8805 后，它们才变成可处理。因此：术语基线看 26.3 的 `zh_cn`，不要把它们当成新世界观。
+> **口径提醒（已修正）**：250 条是“目标 `zh_cn` 有、`zh_meme` 没有”，**不能**据此断言它们是 26.4 新内容或“中文先行”。当前抓取的 26.3 `zh_cn` 也含它们，但 `assetIndex` 是**版本区间**，旧版本 `zh_cn` 会滚动更新，可能已经包含 26.4 的字符串；不能用今天的 26.3 抓取推断 26.3 发布时的状态。能确认的是：26.3 `client.jar` 的 `en_us` 没有这 250 条，26.4 的 `en_us` 有。术语基线用 **26.4-rc-1 的 `zh_cn`**；`origin` 默认 `new_en_unknown_zh`，不要默认 `translation_ahead`。
 
 ### 1.1 250 个待处理键的分布
 
@@ -82,6 +82,8 @@ git rev-parse HEAD          # 记入 manifest
 python scripts/make_table.py -v 26.4-rc-1 --workspace workspace/26.4-rc-1
 ```
 
+> `make_table.py` 对旧版本抓取 `zh_cn` 时可能拿到滚动后的对象；本 runbook 只把 **26.4-rc-1** 当作用户要翻译的目标，历史 baseline 必须用已保存的快照，不要现抓 26.3 当历史。
+
 产出：
 
 - `workspace/26.4-rc-1/memified.csv`
@@ -108,11 +110,11 @@ python scripts/gen_diff.py 26.4-rc-1
 # 输出 state/pending.json；值 = 官方 zh_cn
 ```
 
-> 这 250 条在目标 `diff.json` 里应标 `origin = translation_ahead`（26.3 中文先行、26.4 英文补齐），不要标成 `new`。
+> 这 250 条在目标 `diff.json` 里应标 `origin = new_en_unknown_zh`（英文在 base 不存在、目标存在；中文历史未知）。**没有 base `zh_cn` 快照时不要标 `translation_ahead`。**
 
 它**不会**告诉你：
 
-- 官方中文有没有变（本次 0）。
+- 官方中文当前抓取没有差异（0）；但 `assetIndex` 滚动，历史是否变过未知，需 pinned base。
 - 英文原文变了多少（本次 312，多数不需要动作）。
 - 哪些键被移除（本次 101，默认保留）。
 - 哪些键只有英文（本次 2，跳过）。
@@ -285,9 +287,12 @@ python scripts/validate.py runs/26.4-rc-1
 
 每条至少留下：
 
-- `decision`：`accepted` / `edited` / `rejected`。
-- `notes`：一句理由，尤其是“为什么改”或“为什么保留”。
+- `decision`：`accepted` / `edited` / `rejected` / `rework`。
+- `sfc_value` / `sfw_value`：需要覆盖时填；不确定就留空，让人在 `feedback` 里写清楚。
+- `feedback`：自然语言理由、补充、范围、`sfc`/`sfw` 要求；解析后需确认。
+- `notes`：给本人/后来人看的简短说明。
 - `reviewer`：人名/代号。
+- 如打回或改术语：`decision=rework`，在 `feedback` 写清楚，不要直接改 `zh_meme`；回炉流程见 [FRAMEWORK.md](./FRAMEWORK.md) 第 3.2 节。
 
 完成后：
 
@@ -353,7 +358,7 @@ python scripts/audit.py runs/26.4-rc-1
 
 ## 12. 本次试跑的边界
 
-- 本文的 250 / 0 / 312 / 101 / 2 是**只读**比对结果，没有写入任何数据文件。
+- 本文的 250 / unknown / 312 / 101 / 2 是**只读**比对结果（`unknown` 指 `changed_zh` 无 pinned base），没有写入任何数据文件。
 - 没有生成候选译文；第 8 节的表是“演算示例”，不是定稿。
 - 没有修改 `zh_meme.json`、`lang_sfc`、`lang_sfw`。
 - 正式执行前，先确认 `26.4-rc-1` 仍是目标；如果已发正式版，重新跑第 1–2 步。

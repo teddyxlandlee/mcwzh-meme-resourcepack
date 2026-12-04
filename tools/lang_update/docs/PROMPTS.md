@@ -1,6 +1,6 @@
 # 提示词与结构化输出
 
-> 版本：`meme-v1.0`（2026-12-04）
+> 版本：`meme-v1.1`（2026-12-04）
 > 用法：系统提示放稳定前缀（可缓存），用户消息放本批条目 + 邻键证据 + 术语命中。
 > 目标：让模型输出**可校验、可追溯、可拒绝**的候选，而不是一段自由文本。
 
@@ -280,7 +280,7 @@ REVIEW：新概念、官方已是双关、长段落、占位符复杂、可能�
 
 ## 9. 提示词版本与缓存
 
-- 版本号写在 `manifest.json`：`prompt_version: "meme-v1.0"`。
+- 版本号写在 `manifest.json`：`prompt_version: "meme-v1.1"`。
 - 任何规则变更 → 升版本号；不要静默修改。
 - 稳定前缀顺序：角色 → 硬约束 → 输出格式 → few-shot → （空行）→ 本批数据。
 - 不要把时间戳、批次 ID 放在系统提示里；它们会破坏缓存。
@@ -304,9 +304,136 @@ REVIEW：新概念、官方已是双关、长段落、占位符复杂、可能�
 | 模型输出敏感内容 | 记录、丢弃、该条 REVIEW；不要进入 sfc/sfw 自动映射 |
 | 批量超时 | 二分批次重试；记录到 metrics |
 
+## 11. 反馈解析与回炉重写
+
+这一节对应“人用自然语言打回/改术语”的场景。解析器只负责把话变成结构化字段，**不负责最终翻译**；回炉重写器只负责受影响条目的候选，**不负责批准**。
+
+### 11.1 反馈解析 Prompt
+
+```text
+你是梗体中文项目的“复核反馈解析器”。你的任务是把人的自然语言意见解析成结构化字段，供回炉程序使用；不要给出最终译文，不要替人做决定。
+
+输入：
+- key
+- en_us
+- zh_cn
+- proposed（AI 原候选）
+- human_comment（人的原话，可能包含理由、补充、范围、sfc/sfw 要求）
+- context（同族邻键，可选）
+
+只输出 JSON：
+{
+  "feedback_id": "string",
+  "key": "string",
+  "actions": ["accept|reject|edit|term_change|rephrase|scope|sfc|sfw|risk"],
+  "final_zh_meme": "string 或 null",
+  "rationale": "为什么，最多两句",
+  "supplement": "补充要求/例外/风险，最多两句",
+  "term": {"old": "string", "new": "string"} 或 null,
+  "scope": "entry|family|term|global",
+  "target_modules": ["main", "sfc", "sfw"],
+  "sfc_value": "string 或 null",
+  "sfw_value": "string 或 null",
+  "risk_flags": ["real_person", "deceased", "controversial", "legal", "nsfw", "nsfc"],
+  "needs_clarification": ["string"],
+  "confidence": 0.0
+}
+
+解析规则：
+1. 原文没说的字段填 null 或空数组；不要发明 sfc_value、sfw_value、scope。
+2. “这条/仅这个/单条” → scope=entry；“所有/相关/全局/整个族” → term 或 global；“这个族/前缀” → family。
+3. 明确提到 sfw → target_modules 含 sfw；明确提到 sfc → 含 sfc；都没提 → 只含 main。
+4. “理由/因为” → rationale；“补充/注意/另外/风险” → supplement 或 risk_flags。
+5. 涉及真实人物、已故人物、争议、法律、NSFW/NSFC → 对应 risk_flags；不要自行判断“能不能用”。
+6. 原文有歧义 → 写入 needs_clarification，不要猜。
+7. 保留原文中的占位符、§、换行；如果人给的新值破坏了它们，照实保留并在 needs_clarification 里指出。
+8. 不要输出 Markdown；只输出 JSON。
+```
+
+> 这一步可以用 Qwen3-8B 等小模型做“草稿解析”，但必须 JSON schema + 重试 + 人确认；歧义/多动作样本交给主力模型复核。
+
+### 11.2 回炉重写 Prompt
+
+```text
+你是梗体中文项目的“回炉重写器”。给定一条已批准的术语修订或打回意见，以及受影响条目，为每条生成候选。
+
+输入：
+- revision：old_term、new_term、scope、rationale、supplement、sfc_map、sfw_map
+- entries：key、en_us、zh_cn、current_main、current_sfc、current_sfw、neighbors
+- constraints：占位符、§、换行、长度、风险标记
+
+对每条输出：
+{
+  "key": "string",
+  "action": "mechanical|rewrite|no_change|review",
+  "proposed": "string 或 null",
+  "sfc_value": "string 或 null",
+  "sfw_value": "string 或 null",
+  "rationale": "为什么这样处理，最多两句",
+  "confidence": 0.0,
+  "flags": ["term_change", "sfc_override", "sfw_override", "risk", "needs_human"]
+}
+
+规则：
+1. 机械替换只用于“术语是独立词、替换不改变语法”的情况；合成词、语序、量词、专名一律走 rewrite。
+2. 保留所有占位符、%%、§、换行；不得为了通顺删信息。
+3. 主译文、sfc、sfw 三者独立；人没要求覆盖的层填 null，不要擅自加。
+4. 涉及真实人物/争议/法律风险时，保留 risk flag，并优先给 review 而不是直接定稿。
+5. 不确定就 review；不要为了“完成任务”硬编。
+6. 只输出 JSON。
+```
+
+### 11.3 自然语言 → 字段对照
+
+| 人的说法 | 解析到 |
+|---|---|
+| “这条/仅这个/单独改” | `scope=entry` |
+| “这个族/所有 xxx/相关字符串” | `scope=family` 或 `term` |
+| “全局/所有出现的地方” | `scope=global` |
+| “理由/因为/考虑到” | `rationale` |
+| “补充/另外/注意/例外” | `supplement` |
+| “sfw 用/工作场合用” | `sfw_value` + `target_modules` 含 `sfw` |
+| “sfc 用/严格版用/儿童版用” | `sfc_value` + `target_modules` 含 `sfc` |
+| “真实人物/已故/争议/法律风险” | 对应 `risk_flags` |
+| “先这样/保留官方” | `actions` 含 `accept`；`final_zh_meme=null` |
+| “重新想/打回” | `actions` 含 `reject|rephrase`；`final_zh_meme=null` |
+
+> 解析结果必须在 `review.csv` 或回炉 UI 里回显给人确认；`confirmed_by_human=false` 时不得自动传播。
+
+### 11.4 回炉的 JSON Schema
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["feedback_id", "key", "actions", "scope", "target_modules", "needs_clarification", "confidence"],
+  "properties": {
+    "feedback_id": {"type": "string"},
+    "key": {"type": "string"},
+    "actions": {"type": "array", "items": {"type": "string"}},
+    "final_zh_meme": {"type": "string"},
+    "rationale": {"type": "string"},
+    "supplement": {"type": "string"},
+    "term": {
+      "type": "object",
+      "properties": {"old": {"type": "string"}, "new": {"type": "string"}}
+    },
+    "scope": {"type": "string", "enum": ["entry", "family", "term", "global"]},
+    "target_modules": {"type": "array", "items": {"type": "string"}},
+    "sfc_value": {"type": "string"},
+    "sfw_value": {"type": "string"},
+    "risk_flags": {"type": "array", "items": {"type": "string"}},
+    "needs_clarification": {"type": "array", "items": {"type": "string"}},
+    "confidence": {"type": "number"}
+  }
+}
+```
+
+> DSH `workflow` 的 schema 如果不支持 `null`，客户端把 `null` 归一化为空字符串，并在业务层按“未指定”处理；不要把它当成“改成空译文”。空字符串与 `null` 的语义必须在解析结果里保留。
+
 ---
 
-## 11. 可移植的 DSH Skill 草案
+## 12. 可移植的 DSH Skill 草案
 
 如果以后要把这套提示词装成 DSH skill，可把本文件的第 2 节作为 `SKILL.md` 正文，frontmatter 用：
 
