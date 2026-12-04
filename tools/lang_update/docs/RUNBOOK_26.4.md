@@ -21,7 +21,7 @@
 | 从目标 `zh_cn` 消失、但 `zh_meme` 仍保留 | **101** |
 | 只有英文、没有中文 | **2**（空值） |
 
-> **口径提醒**：这 250 条不是 26.4 的新内容。26.4-rc-1 的 `zh_cn` 与 26.3 **哈希相同**（`a89aca01fd0955d28441b062821040acb7233902`），250 条全部已在 26.3 的 `zh_cn` 中；但 26.3 的 `en_us` 只有 8559 键，没有它们的英文，被 `filter_enus_nonexist.py` 一类“英文不存在就过滤”的逻辑挡掉了。26.4 的 `en_us` 补齐到 8805 后，它们才变成可处理。因此：术语基线看 26.3 的 `zh_cn`，不要把它们当成新世界观。
+> **口径提醒**：这 250 条不是 26.4 的新内容。26.4-rc-1 的 `zh_cn` 与 26.3 **哈希相同**（`a89aca01fd0955d28441b062821040acb7233902`），250 条全部已在 26.3 的 `zh_cn` 中；但 26.3 的 `en_us` 只有 8559 键，没有它们的英文，被 `scripts/filter_enus_nonexist.py` 一类“英文不存在就过滤”的逻辑挡掉了。26.4 的 `en_us` 补齐到 8805 后，它们才变成可处理。因此：术语基线看 26.3 的 `zh_cn`，不要把它们当成新世界观。
 
 ### 1.1 250 个待处理键的分布
 
@@ -68,7 +68,7 @@ git rev-parse HEAD          # 记入 manifest
 确认：
 
 - [ ] 当前分支基于 `port/26.3`，且已包含 26.3 的数据。
-- [ ] `pending.json` / `filters.json` 是旧缓存，**不要**作为 26.4 的输入；它们已在 `.gitignore`。
+- [ ] `state/pending.json` / `state/filters.json` 是旧缓存，**不要**作为 26.4 的输入；它们已在 `.gitignore`。
 - [ ] 有网络访问 Mojang 版本清单与资源索引。
 - [ ] 有 DSH 会话/模型可用（当前路由 `tokenplus/deepseek/deepseek-v4.1-flash-1017`）。
 
@@ -79,7 +79,7 @@ git rev-parse HEAD          # 记入 manifest
 当前可用：
 
 ```bash
-python make_table.py -v 26.4-rc-1 --workspace workspace/26.4-rc-1
+python scripts/make_table.py -v 26.4-rc-1 --workspace workspace/26.4-rc-1
 ```
 
 产出：
@@ -92,7 +92,7 @@ python make_table.py -v 26.4-rc-1 --workspace workspace/26.4-rc-1
 目标接口（Phase 1 实现）：
 
 ```bash
-python prepare.py 26.4-rc-1
+python scripts/prepare.py 26.4-rc-1
 ```
 
 会同时缓存 `cache/vanilla/26.4-rc-1/{en_us,zh_cn}.json` 与 `meta.json`，记录哈希。
@@ -101,11 +101,11 @@ python prepare.py 26.4-rc-1
 
 ## 4. 第 2 步：计算差异
 
-当前 `gen_diff.py` 只能得到 `new` 桶：
+当前 `scripts/gen_diff.py` 只能得到 `new` 桶：
 
 ```bash
-python gen_diff.py 26.4-rc-1
-# 输出 pending.json；值 = 官方 zh_cn
+python scripts/gen_diff.py 26.4-rc-1
+# 输出 state/pending.json；值 = 官方 zh_cn
 ```
 
 > 这 250 条在目标 `diff.json` 里应标 `origin = translation_ahead`（26.3 中文先行、26.4 英文补齐），不要标成 `new`。
@@ -120,14 +120,14 @@ python gen_diff.py 26.4-rc-1
 所以正式流程应使用目标接口：
 
 ```bash
-python diff.py runs/26.4-rc-1
+python scripts/diff.py runs/26.4-rc-1
 ```
 
 预期 `diff.json` 的计数与第 1 节一致。若不一致，先查版本/资源索引，不要继续。
 
 ### 4.1 旧缓存对照
 
-26.3 的 `pending.json` 有 436 条；与 26.4 的 250 个新键**交集为 0**。这证明它是上一批的缓存，不能直接复用。
+26.3 的 `state/pending.json` 有 436 条；与 26.4 的 250 个新键**交集为 0**。这证明它是上一批的缓存，不能直接复用。
 
 ---
 
@@ -136,7 +136,7 @@ python diff.py runs/26.4-rc-1
 按族分批，先跑便宜的分诊（可用 Qwen3.7-Flash 或 DeepSeek 非思考模式）：
 
 ```bash
-python generate.py runs/26.4-rc-1 --stage triage --model qwen3.7-flash
+python scripts/generate.py runs/26.4-rc-1 --stage triage --model qwen3.7-flash
 ```
 
 分诊后，人工先看所有 `REVIEW`，确认“哪些真的需要裁决”，再进入候选生成。
@@ -241,7 +241,7 @@ python generate.py runs/26.4-rc-1 --stage triage --model qwen3.7-flash
 ## 6. 第 4 步：生成候选
 
 ```bash
-python generate.py runs/26.4-rc-1 --stage candidates \
+python scripts/generate.py runs/26.4-rc-1 --stage candidates \
   --model deepseek-v4.1-flash \
   --batch-size 20 \
   --families block,item,subtitles,advancements
@@ -262,7 +262,7 @@ python generate.py runs/26.4-rc-1 --stage candidates \
 ## 7. 第 5 步：校验
 
 ```bash
-python validate.py runs/26.4-rc-1
+python scripts/validate.py runs/26.4-rc-1
 ```
 
 必须为 0 个 `ERROR`。重点看：
@@ -292,7 +292,7 @@ python validate.py runs/26.4-rc-1
 完成后：
 
 ```bash
-python finalize_review.py runs/26.4-rc-1
+python scripts/finalize_review.py runs/26.4-rc-1
 ```
 
 生成 `decisions.json`。`REVIEW` 仍有 `pending` → 阻断。
@@ -302,7 +302,7 @@ python finalize_review.py runs/26.4-rc-1
 ## 9. 第 7 步：应用
 
 ```bash
-python apply.py runs/26.4-rc-1 --write
+python scripts/apply.py runs/26.4-rc-1 --write
 ```
 
 会做：
@@ -320,7 +320,7 @@ python apply.py runs/26.4-rc-1 --write
 
 ```bash
 node ../../preset_build.js
-python audit.py runs/26.4-rc-1
+python scripts/audit.py runs/26.4-rc-1
 ```
 
 检查：
@@ -330,7 +330,7 @@ python audit.py runs/26.4-rc-1
 - [ ] `node preset_build.js` 成功；至少加载一个预设包。
 - [ ] 抽样进游戏：方块名、字幕、进度、命令输出、好友/举报界面、narration。
 - [ ] `metrics.json` 记录成本、接受率、改写率、人工耗时。
-- [ ] 更新 `STYLE_PLAYBOOK.md`（新基名/后缀/术语）与 `manifest.json`。
+- [ ] 更新 `docs/STYLE_PLAYBOOK.md`（新基名/后缀/术语）与 `manifest.json`。
 
 ---
 

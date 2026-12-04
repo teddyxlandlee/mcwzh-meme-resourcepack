@@ -2,20 +2,20 @@ import json
 from typing import Dict, Any
 from os import path
 
-MEME_JSON_PATH = path.join(
+MEME_JSON_PATH = path.normpath(path.join(
     path.dirname(__file__),
-    *'../../modules/meme_resourcepack/assets/minecraft/lang/zh_meme.json'.split('/')
-)
-SFC_JSON_PATH = path.join(
+    *'../../../modules/meme_resourcepack/assets/minecraft/lang/zh_meme.json'.split('/')
+))
+SFC_JSON_PATH = path.normpath(path.join(
     path.dirname(__file__),
-    *'../../modules/lang_sfc/add.json'.split('/')
-)
-SFW_JSON_PATH = path.join(
+    *'../../../modules/lang_sfc/add.json'.split('/')
+))
+SFW_JSON_PATH = path.normpath(path.join(
     path.dirname(__file__),
-    *'../../modules/lang_sfw/add.json'.split('/')
-)
-INPUT_PENDING = path.join(path.dirname(__file__), 'pending.json')
-INPUT_FILTERS = path.join(path.dirname(__file__), 'filters.json')
+    *'../../../modules/lang_sfw/add.json'.split('/')
+))
+INPUT_PENDING = path.normpath(path.join(path.dirname(__file__), '..', 'state', 'pending.json'))
+INPUT_FILTERS = path.normpath(path.join(path.dirname(__file__), '..', 'state', 'filters.json'))
 
 
 def read_json(fn: str) -> dict:

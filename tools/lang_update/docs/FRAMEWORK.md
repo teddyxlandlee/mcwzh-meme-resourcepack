@@ -38,11 +38,11 @@
 
 | 脚本 | 现在做什么 | 问题 | 处置 |
 |---|---|---|---|
-| `make_table.py` | 下载指定版本的原版 `en_us` / `zh_cn`，与 `zh_meme.json` 对比，生成 `memified.csv`、`kept.csv` | 只产出 CSV，没有机器可读的差异结构；每次都要重新下载 | **保留为核心语料构建器**，增加缓存与 JSON 输出 |
-| `gen_diff.py` | 以 `zh_meme.json` 的键为基准，找出目标 `zh_cn` 中“没有的键”，写入 `pending.json`（值 = 官方中文） | 只覆盖「相对 `zh_meme` 缺失的键」；忽略官方译文变化、英文原文变化、被移除的键、只有英文没有中文的键；`pending.json` 同时承担“源文本”和“最终译文”两个角色 | **保留为过渡**，新增 `diff` 阶段输出五类差异 |
-| `apply_patch.py` | 把 `pending.json` 合并进 `zh_meme.json`，并按 `filters.json` 的关键词生成 `sfc` / `sfw` 映射 | 无校验、不可重复执行、无报告；`sfc` / `sfw` 只从本次 pending 派生，历史值不会重新覆盖 | **保留接口，内部重写**为“只应用 `decisions.json` + 全量重建过滤器” |
-| `filter_enus_nonexist.py` | 用 `en_us` 的键过滤 `zh_cn`，排除“中文文件里已出现、但英文还没有”的键 | 是一次性工具 | 保留为工具函数，纳入 `diff` 阶段 |
-| `pending.json` / `filters.json` | 当前目录下的旧缓存 | 是 26.3 批次留下的，**不是 26.4 的输入**；已在 `.gitignore` 中 | 不直接采用；由新流程重新生成 |
+| `scripts/make_table.py` | 下载指定版本的原版 `en_us` / `zh_cn`，与 `zh_meme.json` 对比，生成 `memified.csv`、`kept.csv` | 只产出 CSV，没有机器可读的差异结构；每次都要重新下载 | **保留为核心语料构建器**，增加缓存与 JSON 输出 |
+| `scripts/gen_diff.py` | 以 `zh_meme.json` 的键为基准，找出目标 `zh_cn` 中“没有的键”，写入 `state/pending.json`（值 = 官方中文） | 只覆盖「相对 `zh_meme` 缺失的键」；忽略官方译文变化、英文原文变化、被移除的键、只有英文没有中文的键；`state/pending.json` 同时承担“源文本”和“最终译文”两个角色 | **保留为过渡**，新增 `diff` 阶段输出五类差异 |
+| `scripts/apply_patch.py` | 把 `state/pending.json` 合并进 `zh_meme.json`，并按 `state/filters.json` 的关键词生成 `sfc` / `sfw` 映射 | 无校验、不可重复执行、无报告；`sfc` / `sfw` 只从本次 pending 派生，历史值不会重新覆盖 | **保留接口，内部重写**为“只应用 `decisions.json` + 全量重建过滤器” |
+| `scripts/filter_enus_nonexist.py` | 用 `en_us` 的键过滤 `zh_cn`，排除“中文文件里已出现、但英文还没有”的键 | 是一次性工具 | 保留为工具函数，纳入 `diff` 阶段 |
+| `state/pending.json` / `state/filters.json` | `state/` 下的旧缓存 | 是 26.3 批次留下的，**不是 26.4 的输入**；已在 `.gitignore` 中 | 不直接采用；由新流程重新生成 |
 
 ### 2.1 26.4-rc-1 的只读试跑结果
 
@@ -58,7 +58,7 @@
 
 > 注意：这是 `26.4-rc-1` 快照。正式版可能再变；每次换版本都要重跑，不要复用本次数字。
 >
-> **重要口径**：`new` 只表示“相对 `zh_meme` 缺失”，不等于“目标版本新内容”。26.4-rc-1 的 250 条**全部已在 26.3 的 `zh_cn` 中存在**（两个版本的 `zh_cn` 文件哈希相同，都是 `a89aca01…`），但 26.3 的 `en_us` 里没有这些键（26.3：`en_us` 8559 / `zh_cn` 8803）。它们属于“中文先行、英文未跟上”，被类似 `filter_enus_nonexist.py` 的逻辑挡掉了；26.4 的 `en_us` 补齐到 8805 后才变成可处理。
+> **重要口径**：`new` 只表示“相对 `zh_meme` 缺失”，不等于“目标版本新内容”。26.4-rc-1 的 250 条**全部已在 26.3 的 `zh_cn` 中存在**（两个版本的 `zh_cn` 文件哈希相同，都是 `a89aca01…`），但 26.3 的 `en_us` 里没有这些键（26.3：`en_us` 8559 / `zh_cn` 8803）。它们属于“中文先行、英文未跟上”，被类似 `scripts/filter_enus_nonexist.py` 的逻辑挡掉了；26.4 的 `en_us` 补齐到 8805 后才变成可处理。
 >
 > 因此：
 > - 不要把这 250 条当成 26.4 的新世界观内容来重新设定术语；
@@ -67,7 +67,7 @@
 
 ### 2.2 现有语料的规模
 
-`workspace/26.3/` 的 CSV 覆盖 8553 个键：
+`data/26.3/` 的 CSV 覆盖 8553 个键：
 
 - `memified.csv`：6018 条，`zh_cn != zh_meme`。
 - `kept.csv`：2535 条，`zh_meme == zh_cn`。
@@ -128,30 +128,30 @@
 
 ### 3.1 建议的命令接口
 
-> 以下脚本**尚未实现**，是下一阶段的目标接口；当前仍可用 `gen_diff.py` / `apply_patch.py` 过渡。所有命令都应在 `tools/lang_update` 下执行。
+> 以下脚本**尚未实现**，是下一阶段的目标接口；当前仍可用 `scripts/gen_diff.py` / `scripts/apply_patch.py` 过渡。所有命令都应在 `tools/lang_update` 下执行。
 
 ```bash
 # 1) 冻结输入并构建语料
-python prepare.py 26.4-rc-1
+python scripts/prepare.py 26.4-rc-1
 
 # 2) 计算差异 + 检索证据
-python diff.py runs/26.4-rc-1
-python retrieve.py runs/26.4-rc-1
+python scripts/diff.py runs/26.4-rc-1
+python scripts/retrieve.py runs/26.4-rc-1
 
 # 3) 生成候选（可分批、可断点续跑）
-python generate.py runs/26.4-rc-1 --model deepseek-v4.1-flash
+python scripts/generate.py runs/26.4-rc-1 --model deepseek-v4.1-flash
 
 # 4) 校验
-python validate.py runs/26.4-rc-1
+python scripts/validate.py runs/26.4-rc-1
 
 # 5) 人工编辑 runs/26.4-rc-1/review.csv 后，落 decisions
-python finalize_review.py runs/26.4-rc-1
+python scripts/finalize_review.py runs/26.4-rc-1
 
 # 6) 应用并重建 sfc/sfw
-python apply.py runs/26.4-rc-1 --write
+python scripts/apply.py runs/26.4-rc-1 --write
 
 # 7) 审计与报告
-python audit.py runs/26.4-rc-1
+python scripts/audit.py runs/26.4-rc-1
 ```
 
 ---
@@ -162,6 +162,38 @@ python audit.py runs/26.4-rc-1
 
 ```
 tools/lang_update/
+  README.md
+  requirements.txt
+  docs/
+    FRAMEWORK.md
+    STYLE_PLAYBOOK.md
+    MODEL_ROUTING.md
+    VALIDATION.md
+    PROMPTS.md
+    RUNBOOK_26.4.md
+    DATA_NOTES.md
+  scripts/
+    make_table.py
+    gen_diff.py
+    apply_patch.py
+    filter_enus_nonexist.py
+    # 以下为目标接口（尚未实现）
+    prepare.py
+    diff.py
+    retrieve.py
+    generate.py
+    validate.py
+    finalize_review.py
+    apply.py
+    audit.py
+  data/
+    26.3/
+      memified.csv
+      kept.csv
+  state/                     # 本地产物，已忽略
+    pending.json
+    filters.json
+  workspace/                 # 生成的语料工作区，已忽略
   runs/
     26.4-rc-1/
       manifest.json          # 版本、哈希、模型、prompt、时间
@@ -181,7 +213,7 @@ tools/lang_update/
         meta.json
 ```
 
-`runs/` 与 `cache/` 属于本地产物，已加入 `.gitignore`。
+`data/` 保存只读语料快照（`data/26.3/` 是当前文档引用的历史样本），与 `state/`、`workspace/`、`runs/`、`cache/` 一样属于本地产物，已加入 `.gitignore`。
 
 ### 4.2 `manifest.json`
 
@@ -441,31 +473,31 @@ tokenplus/deepseek/deepseek-v4.1-flash-1017
 
 ### Phase 0：文档与试跑（本轮）
 
-- 写入本目录的框架、风格、模型、校验、提示词、runbook。
+- 写入 `docs/` 的框架、风格、模型、校验、提示词、runbook。
 - 只读试跑 26.4-rc-1，确认差异口径。
 - 验收：文档中的数字可复现；不修改数据文件。
 
 ### Phase 1：只读差异器
 
-- 新增 `diff.py`：输出五类差异；缓存 vanilla；不写 `zh_meme`。
-- `gen_diff.py` 保留，内部改为调用 `diff.py` 的 `new` 桶。
+- 新增 `scripts/diff.py`：输出五类差异；缓存 vanilla；不写 `zh_meme`。
+- `scripts/gen_diff.py` 保留，内部改为调用 `scripts/diff.py` 的 `new` 桶。
 - 验收：26.4-rc-1 得到 250 / 0 / 312 / 101 / 2；重复执行结果一致。
 
 ### Phase 2：校验器
 
-- 新增 `validate.py`：键集合、占位符、`§`、换行、长度、术语。
+- 新增 `scripts/validate.py`：键集合、占位符、`§`、换行、长度、术语。
 - 对 26.3 现有语料跑一遍，允许已知例外（见 VALIDATION.md）。
 - 验收：已知 2 个真实占位符错误能被抓出；无大量误报。
 
 ### Phase 3：候选生成
 
-- 新增 `retrieve.py` + `generate.py`；先只处理 `new` 桶。
+- 新增 `scripts/retrieve.py` + `scripts/generate.py`；先只处理 `new` 桶。
 - 用 100 条历史键做盲测：隐藏 `zh_meme`，让模型生成，人工评分。
 - 验收：格式通过率 100%；人工接受率 ≥ 70%；单键成本可核算。
 
 ### Phase 4：评审与应用
 
-- `review.csv` + `finalize_review.py`；`apply.py` 只读 `decisions.json`。
+- `review.csv` + `scripts/finalize_review.py`；`scripts/apply.py` 只读 `decisions.json`。
 - sfc/sfw 改为全量重建，而不是只看本次 pending。
 - 验收：`apply` 幂等；重复执行不产生额外 diff；sfc/sfw 可复现。
 
@@ -485,7 +517,7 @@ tokenplus/deepseek/deepseek-v4.1-flash-1017
 | 官方译文照抄 | 新方块名直接抄 `方解石台阶`，破坏 `半砖` 体系 | 先查基名与同后缀历史；`calcite → 凯尔希` |
 | 丢失占位符/信息 | 删除 `%s`、删掉整段说明 | 校验器 + 段落变更 flag；100% 人看 |
 | 术语漂移 | `进步` / `进度` 混用；`姜丝` / `僵尸` 混用 | 术语表 + 同族检索 + 一致率指标 |
-| 旧缓存污染 | 把 26.3 的 `pending.json` 当 26.4 输入 | 每次重建；旧缓存已在 `.gitignore` |
+| 旧缓存污染 | 把 26.3 的 `state/pending.json` 当 26.4 输入 | 每次重建；旧缓存已在 `.gitignore` |
 | 单条当规则 | 看到一个 `凯尔希` 就给所有 calcite 乱改 | 要求 `evidence_keys` + 计数；单条只能进 `REVIEW` |
 | sfc/sfw 漏覆盖 | 主文件含敏感词，但 add.json 没跟上 | 全量重建 + 覆盖审计 |
 | 模型幻觉键 | 输出不存在的 key 或证据键 | 校验键集合；证据键必须存在 |
@@ -500,7 +532,7 @@ tokenplus/deepseek/deepseek-v4.1-flash-1017
 - [ ] `diff.json` 五类差异齐全；`new` 数量与 `zh_cn` / `zh_meme` 键差一致。
 - [ ] 每个 `new` 键都有 `candidates` 与人工 `decision`。
 - [ ] 所有 `REVIEW` 已裁决；没有 `pending`。
-- [ ] `validate.py` 的 `ERROR` 为 0；`WARN` 已逐条解释。
+- [ ] `scripts/validate.py` 的 `ERROR` 为 0；`WARN` 已逐条解释。
 - [ ] `zh_meme.json` 已按既有格式（4 空格、`sort_keys`、UTF-8 不转义）写回。
 - [ ] `lang_sfc/add.json`、`lang_sfw/add.json` 已从全量 `zh_meme` 重建并审计。
 - [ ] `node preset_build.js` 构建通过；至少一个预设包能加载。

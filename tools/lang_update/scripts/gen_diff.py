@@ -1,13 +1,15 @@
 import json
 import argparse
+import os
 from os import path
 
 from make_table import load_zh_cn as load_chinese_translations, MEME_JSON_PATH
 
 
 
-OUTPUT_PENDING = path.join(path.dirname(__file__), 'pending.json')
-OUTPUT_FILTERS = path.join(path.dirname(__file__), 'filters.json')
+STATE_DIR = path.normpath(path.join(path.dirname(__file__), '..', 'state'))
+OUTPUT_PENDING = path.join(STATE_DIR, 'pending.json')
+OUTPUT_FILTERS = path.join(STATE_DIR, 'filters.json')
 
 
 
@@ -24,6 +26,7 @@ def gen_diff(version: str):
         old_meme = json.load(f)
     new_cn = load_chinese_translations(version if version != 'latest' else None)
     diff = whats_new(old_meme, new_cn)
+    os.makedirs(STATE_DIR, exist_ok=True)
     with open(OUTPUT_PENDING, 'w', encoding='utf8') as f:
         json.dump(diff, f, indent=4, ensure_ascii=False, sort_keys=True)
 
@@ -37,6 +40,7 @@ def init_filters():
         if key not in filters:
             filters[key] = {}
 
+    os.makedirs(STATE_DIR, exist_ok=True)
     with open(OUTPUT_FILTERS, 'w', encoding='utf8') as f:
         json.dump(filters, f, ensure_ascii=False, indent=2)
 

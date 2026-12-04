@@ -178,7 +178,7 @@ DSH 用在：
 
 ### 8.1 黄金集
 
-- 从 `memified.csv` / `kept.csv` 分层抽样 100 条：block 20、item 15、subtitles 20、advancements 10、death 10、commands 10、mco 5、narration 5、其他 5。
+- 从 `data/26.3/memified.csv` / `kept.csv` 分层抽样 100 条：block 20、item 15、subtitles 20、advancements 10、death 10、commands 10、mco 5、narration 5、其他 5。
 - 覆盖 10 条格式陷阱（多占位符、多段、`§`、`%%`）。
 - 覆盖 20 条 `KEEP`（官方已合适/法律/技术）。
 - 隐藏 `zh_meme`，只给 `en_us` + `zh_cn` + 邻键证据（邻键也只给键和值，不给“这是正确答案”的标记）。

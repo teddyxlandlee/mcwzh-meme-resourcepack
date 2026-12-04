@@ -46,8 +46,8 @@ def filter_json_by_keys(zh_cn_path, en_us_path, output_path):
 if __name__ == "__main__":
     # 检查命令行参数
     if len(sys.argv) != 4:
-        print("用法: python filter_json.py <zh_cn.json> <en_us.json> <output.json>")
-        print("示例: python filter_json.py zh_cn.json en_us.json filtered_zh_cn.json")
+        print("用法: python scripts/filter_enus_nonexist.py <zh_cn.json> <en_us.json> <output.json>")
+        print("示例: python scripts/filter_enus_nonexist.py zh_cn.json en_us.json filtered_zh_cn.json")
         sys.exit(1)
     
     # 获取参数

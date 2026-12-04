@@ -1,11 +1,16 @@
-# Workspace for maintainers
-/pending.json
-/filters.json
+# Local read-only corpus snapshots (26.3 CSVs used by the docs)
+/data/
+
+# Local mutable state (legacy 26.3 caches; see docs/FRAMEWORK.md)
+/state/
+
+# Generated corpus workspaces
 /workspace/
 
+# Local virtualenv
 .venv/
 
-# Framework run artifacts (see FRAMEWORK.md)
+# Framework run artifacts (see docs/FRAMEWORK.md)
 /runs/
 /cache/
 /exports/

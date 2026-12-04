@@ -34,7 +34,7 @@ zh_cn : 无法将进度%2$s的达成条件“%1$s”赋予%3$s名玩家 ...
 | `WARN` | 可能改变语义/结构/风格，但不一定错 | 人工逐条确认；可加 allowlist |
 | `INFO` | 风格提示、统计信息 | 记录，不阻断 |
 
-`apply.py` 的行为：有任何 `ERROR` → 退出非零；`WARN` → 要求人工在 `review.csv` 的 `notes` 里写明理由。
+`scripts/apply.py` 的行为：有任何 `ERROR` → 退出非零；`WARN` → 要求人工在 `review.csv` 的 `notes` 里写明理由。
 
 ---
 
@@ -147,8 +147,8 @@ def bindings(s: str):
 
 ### 3.10 sfc / sfw 覆盖
 
-- 对 `filters.json` 的每个关键词，扫描全量 `zh_meme`；命中值应出现在对应 `add.json` 中。
-- 映射顺序有意义：先长后短（“啊我死了”先于“死”），避免短词先替换后长词无法命中；`filters.json` 的顺序变更视为内容变更，需要评审。
+- 对 `state/filters.json` 的每个关键词，扫描全量 `zh_meme`；命中值应出现在对应 `add.json` 中。
+- 映射顺序有意义：先长后短（“啊我死了”先于“死”），避免短词先替换后长词无法命中；`state/filters.json` 的顺序变更视为内容变更，需要评审。
 - 反向：`add.json` 的每个键应存在且值等于“主值替换后的结果”；旧兼容键单独列 white list。
 - 26.3 现状：
   - `sfc` 878 条，其中 47 条不在 `zh_meme`（旧 `achievement.*`、旧生物群系等兼容键）。
@@ -163,7 +163,7 @@ def bindings(s: str):
 
 ### 3.12 幂等性
 
-- 连续执行两次 `apply.py`，第二次不得产生新 diff。
+- 连续执行两次 `scripts/apply.py`，第二次不得产生新 diff。
 - `decisions.json` 的顺序不影响输出；输出按 `sort_keys`。
 - 重复运行不得重复追加 sfc/sfw 条目。
 
@@ -299,7 +299,7 @@ python -m json.tool modules/lang_sfc/add.json > /dev/null
 python -m json.tool modules/lang_sfw/add.json > /dev/null
 
 # 2) 校验（目标接口）
-python tools/lang_update/validate.py runs/26.4-rc-1
+python tools/lang_update/scripts/validate.py runs/26.4-rc-1
 
 # 3) 构建
 node preset_build.js

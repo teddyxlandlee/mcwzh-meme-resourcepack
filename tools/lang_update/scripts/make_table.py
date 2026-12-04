@@ -11,10 +11,10 @@ from os import path
 
 
 VERSION_MANIFEST_URL = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'
-MEME_JSON_PATH = path.join(
+MEME_JSON_PATH = path.normpath(path.join(
     path.dirname(__file__),
-    *'../../modules/meme_resourcepack/assets/minecraft/lang/zh_meme.json'.split('/')
-)
+    *'../../../modules/meme_resourcepack/assets/minecraft/lang/zh_meme.json'.split('/')
+))
 
 
 class VanillaTranslations(metaclass=ABCMeta):
@@ -169,7 +169,7 @@ def main():
     parser.add_argument(
         '--workspace',
         default=None,
-        help='Output workspace directory (default: workspace/${version})',
+        help='Output workspace directory (default: tools/lang_update/workspace/${version})',
     )
     parser.add_argument(
         '--override-memified',
@@ -185,7 +185,9 @@ def main():
     args = parser.parse_args()
 
     version = args.version
-    workspace = args.workspace or path.join('workspace', version or 'latest')
+    workspace = args.workspace or path.join(
+        path.dirname(__file__), '..', 'workspace', version or 'latest'
+    )
 
     memified_target = path.join(
         workspace,

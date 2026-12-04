@@ -64,19 +64,19 @@ zh_meme 8654
 - 250 条**全部**不在 26.3 的 `en_us` 中。
 - 250 条**全部**在 26.4 的 `en_us` 中。
 
-结论：这 250 条是 **26.3 的“中文先行”文本**，当时因为 `en_us` 没有对应键，被类似 `filter_enus_nonexist.py` 的逻辑过滤掉；26.4 的 `en_us` 补齐后才可处理。
+结论：这 250 条是 **26.3 的“中文先行”文本**，当时因为 `en_us` 没有对应键，被类似 `scripts/filter_enus_nonexist.py` 的逻辑过滤掉；26.4 的 `en_us` 补齐后才可处理。
 
 这意味着：
 
 - 不要用 26.4 的“新内容”叙事去重新设定术语；官方中文在 26.3 就已经定了。
 - `diff.json` 应把 `origin` 标为 `translation_ahead`，而不是 `new`。
-- 旧 `pending.json` 的 436 条与这 250 条**交集为 0**，再次说明旧缓存不能复用。
+- 旧 `state/pending.json` 的 436 条与这 250 条**交集为 0**，再次说明旧缓存不能复用。
 
 ---
 
 ## 3. 风格统计口径
 
-数据源：`workspace/26.3/memified.csv` + `kept.csv`，共 8,553 条（101 条兼容键因缺 `en_us`/`zh_cn` 未纳入）。
+数据源：`data/26.3/memified.csv` + `kept.csv`，共 8,553 条（101 条兼容键因缺 `en_us`/`zh_cn` 未纳入）。
 
 | 统计 | 值 |
 |---|---:|
@@ -169,7 +169,7 @@ en_only = sorted(set(en4) - set(zh4))
 
 ```bash
 cd tools/lang_update
-python make_table.py -v 26.4-rc-1 --workspace workspace/26.4-rc-1
+python scripts/make_table.py -v 26.4-rc-1 --workspace workspace/26.4-rc-1
 ```
 
 ### 4.3 风格统计
