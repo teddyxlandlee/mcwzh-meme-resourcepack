@@ -23,16 +23,16 @@ modules/lang_sfc/add.json
 ```bash
 cd tools/lang_update
 pnpm install
-pnpm dev            # API: http://127.0.0.1:45170，前端: http://127.0.0.1:51730
+pnpm dev            # API: http://127.0.0.1:43779，前端: http://127.0.0.1:38204
 ```
 
-开发时浏览器打开 `http://127.0.0.1:51730`（Vite，`/api` 代理到 45170）。
+开发时浏览器打开 `http://127.0.0.1:38204`（Vite，`/api` 代理到 43779）。
 
 生产形态：
 
 ```bash
 pnpm build          # Vite → dist/web；tsup → dist/server（含 SQL 迁移）
-pnpm start          # 单进程 http://127.0.0.1:45170，同时提供 API 与 SPA
+pnpm start          # 单进程 http://127.0.0.1:43779，同时提供 API 与 SPA
 ```
 
 > 使用 pnpm 12 时，首次安装需要允许 esbuild 的构建脚本：
@@ -45,7 +45,7 @@ pnpm start          # 单进程 http://127.0.0.1:45170，同时提供 API 与 SP
 |---|---|
 | `pnpm dev` | 同时启动 API（tsx watch）与 Vite |
 | `pnpm build` | 构建前端与服务端 |
-| `pnpm start` | 启动生产进程（默认 `127.0.0.1:45170`） |
+| `pnpm start` | 启动生产进程（默认 `127.0.0.1:43779`） |
 | `pnpm test` | Vitest（diff / matcher / glossary / queue / fetch / api） |
 | `pnpm typecheck` | 服务端 + 前端严格 TypeScript 检查 |
 | `pnpm clean` | 删除 `dist/` 与 `data/` |
@@ -54,7 +54,7 @@ pnpm start          # 单进程 http://127.0.0.1:45170，同时提供 API 与 SP
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `PORT` | `45170` | 生产端口；Vite 代理目标也读取它 |
+| `PORT` | `43779` | 生产端口；Vite 代理目标也读取它 |
 | `HOST` | `127.0.0.1` | 只建议保持 loopback |
 | `REPO_ROOT` | 从 cwd 向上探测 | 资源包仓库根 |
 | `DATA_DIR` | `<包>/data` | SQLite、缓存、基线、临时文件 |
@@ -148,7 +148,7 @@ pnpm typecheck
 cd tools/lang_update
 pnpm install
 pnpm dev
-# 浏览器打开 http://127.0.0.1:51730
+# 浏览器打开 http://127.0.0.1:38204
 
 # 1. 输入 26.4-rc-1 → 创建 / 打开 run → 抓取并计算差异
 #    预期：状态 diffed；层计数 8654 / 221 / 878
@@ -168,7 +168,7 @@ pnpm dev
 
 # 5. 构建形态
 pnpm build && pnpm start
-#    单进程 127.0.0.1:45170 同时提供 API 与 SPA
+#    单进程 127.0.0.1:43779 同时提供 API 与 SPA
 ```
 
 可选（验证 `changed_*`）：在总览页把 `26.4-pre-3` 显式归档为基线，再点“只用缓存重算差异”，`changed_zh` / `changed_en` / `removed` 会从“未知”变成具体数字。**默认演示不做这一步**，以符合“没有基线就老实显示不清楚”。
@@ -178,7 +178,7 @@ pnpm build && pnpm start
 - **`REPO_FILES_MISSING`**：从仓库根以外的目录启动。用 `REPO_ROOT=/path/to/repo pnpm dev`，或 `cd` 到仓库内再启动。
 - **`ARTIFACTS_MISSING`**：想只用缓存重算差异，但 `data/cache/versions/<id>/` 不完整。先执行一次抓取。
 - **`VERSION_NOT_FOUND`**：版本号必须逐字匹配 Mojang 清单；响应里的 `suggestions` 是相近版本，不会自动替代。
-- **端口被占用**：`PORT=45171 pnpm start`；开发时 Vite 代理会跟随 `PORT`。
+- **端口被占用**：`PORT=43780 pnpm start`；开发时 Vite 代理会跟随 `PORT`。
 - **pnpm 报 `ERR_PNPM_IGNORED_BUILDS`**：执行 `pnpm install --allow-build=esbuild`。
 - **前端 404（生产）**：先 `pnpm build`；`dist/web` 不存在时后端只提供 API。
 - **术语快照显示 stale**：`glossary.json` 与数据库 revision/hash 不一致；任一术语变更会重写它，或手动 `GET /api/glossary/export` 覆盖文件。

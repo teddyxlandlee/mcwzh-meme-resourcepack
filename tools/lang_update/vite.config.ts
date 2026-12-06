@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-const API_PORT = process.env.PORT ?? '45170';
+const API_PORT = process.env.PORT ?? '43779';
 
 export default defineConfig({
   plugins: [react()],
@@ -12,7 +12,7 @@ export default defineConfig({
   },
   server: {
     host: '127.0.0.1',
-    port: 51730,
+    port: 38204,
     strictPort: true,
     proxy: {
       '/api': {

@@ -61,7 +61,7 @@ function splitEnv(name: string): string[] {
 
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   const pkgRoot = overrides.pkgRoot ?? PACKAGE_ROOT;
-  const port = overrides.port ?? intFromEnv('PORT', 45170);
+  const port = overrides.port ?? intFromEnv('PORT', 43779);
   const host = overrides.host ?? (process.env.HOST || '127.0.0.1');
   const dataDir =
     overrides.dataDir ??
@@ -75,8 +75,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   const allowedOrigins = [
     `http://127.0.0.1:${port}`,
     `http://localhost:${port}`,
-    'http://127.0.0.1:51730',
-    'http://localhost:51730',
+    'http://127.0.0.1:38204',
+    'http://localhost:38204',
     ...splitEnv('LANG_UPDATE_ORIGINS'),
   ];
 
