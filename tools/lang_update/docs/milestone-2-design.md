@@ -17,16 +17,20 @@
 |---|---|
 | M2 范围 | **完整闭环**：AI 提案 → 人工裁决 → 确定性校验 → 写回三个语言文件 → 复查/审计 → 打包；并包含**翻旧账**（已发布文本的查改与写回） |
 | M2 不做 | 全局三层搜索/替换（含本轮候选）、术语候选算法、旧 3 份人工产物导入、历史全量清理、多人协作、Electron、启动游戏 → 全部留 M3 |
-| AI 接口 | OpenAI 兼容 `POST {baseUrl}/chat/completions`；模型、温度、预算、计价均可在设置页改 |
+| AI 接口 | OpenAI 兼容；按 **Responses `json_schema` → Chat Completions `json_schema` → Chat Completions `json_object`** 逐级降级 |
+| 格式兼容 | 兼容性按 `endpoint + model + 标识` 缓存，已知不支持的组合不再发请求；设置页可“重新探测”；401/403/429 不降级 |
 | API Key | 存本机 SQLite 的 `settings` 表；接口只返回 `hasApiKey`，界面打码，日志/导出/审计永不出现；环境变量可作后备 |
 | 提案粒度 | 按 key 顶层前缀分组（`block.` / `item.` / `advancements.` …），每组再按 `llm.batchSize`（默认 40）切片 |
-| 提案缓存 | 版本 + 批次条目集 + prompt 版本 + 模型 + 术语哈希一致才命中；命中不计费，界面标“用了旧结果” |
+| 提案缓存 | 版本 + 批次条目集 + prompt 版本 + 模型 + 术语哈希 + 格式档位一致才命中；命中不计费，界面标“用了旧结果” |
 | 人工裁决 | 每条差异三种最终决定：`keep`（跟官方）、`modify`（写指定值）、`skip`（本轮不动）；没有决定 = 待办 |
 | 批量接受 | 只接受 AI 判 `KEEP` 且通过护栏的行；必须显式点名该批；可整批撤回；重复执行结果一致 |
 | 校验 | 占位符、`§` 格式码、换行、空白、长度、术语模板六类死规矩；分 `error` / `warn` / `info`，`error` 阻断写回 |
 | 写回 | 先预演（只出报告）→ 人确认 → 备份三文件 → 合并主文件 + 重搭 `sfw`/`sfc` → 原子写 → 自动复查 |
-| 覆盖层顺序 | 显式修正 > 术语安全版 > 通用安全词 > 回退主文件（不额外建条目） |
+| 覆盖层 | **已有值一律保留**；只对没有值的键按“显式修正 > 术语安全版 > 通用安全词 > 回退主文件”派生；主文件变了而覆盖层保留旧值时预演警告 |
 | 翻旧账 | 搜已发布的 `main`/`sfw`/`sfc`，改值、写备注，作为“翻旧账修正”进入本轮写回；同一层同一键的修正压过本轮裁决 |
+| 审计 | 每次裁决写 `decision_revisions`（before/after + 候选快照 + 旁证 + 经手人） |
+| 报告 | 写回/复查/本轮汇总支持 Markdown / JSON 导出 |
+| 影响面 | 术语页可查“改这个术语会牵动主文件 / 覆盖层 / 本轮候选多少条” |
 | 打包 | 调用仓库现有 `preset_build.js`，一次产出全部 8 个 zip；跑完恢复它改写的 `mappings/mapping.json` |
 | 安全 | 服务仍只监听 `127.0.0.1`；写回/打包必须显式确认；任何写动作先给影响面；写回可撤回 |
 
@@ -45,6 +49,9 @@
 7. **打包**：调用 `preset_build.js`，列产物、存日志。
 8. **前端引导**：流程步骤条、下一步按钮、任务可恢复、写回阻断原因、成本可见。
 9. **M1 遗留体验修复**：基线入口常驻、归档后提示重算、刷新后恢复任务进度、评审页空状态引导。
+10. **审计链**：裁决修订史、校验输入哈希、修正即时校验。
+11. **报告导出**：写回/复查/本轮汇总导出 Markdown / JSON。
+12. **术语影响面**：术语变更前预览影响范围。
 
 ### 1.2 M2 不包含（M3）
 
@@ -61,7 +68,7 @@
 - `runs.status` 扩展为：`created → fetching → fetched → diffing → diffed → generating → generated → reviewing → validated → applied → audited → built`，另有 `failed` / `rolled_back`。SQL 里没有枚举约束，无需 ALTER。
 - `jobs.type` 扩展：`generate_run` / `validate_run` / `build_run`；M1 的 `fetch_run` / `diff_run` / `archive_baseline` 不变。
 - 迁移新增 `0002_m2_pipeline.sql`；M1 的 `0001_init.sql` 与既有数据保持不变。
-- 术语表 `approved_hash` 仍是缓存失效键：术语变化会让本轮候选缓存、术语命中、校验结果一起失效。
+- 术语表 `approved_hash` 仍是候选缓存的失效键；校验额外使用 `inputs_hash`（校验输入哈希 = 术语哈希 + 阈值 + 安全词哈希 + 值），阈值或安全词变化也会让旧校验失效。
 
 ---
 
@@ -75,6 +82,9 @@
 | 旧人工产物 | 不导入 | M2 从空术语表开始；导入接口留到 M3 |
 | 批次与预算（未单独问，取默认） | 按前缀分组、每批 ≤ 40、每轮默认 $1 上限 | 全部可在设置页改；计价未配置时只统计 tokens、不拦预算 |
 | 打包方式（未单独问，取默认） | 调用现有 `preset_build.js` | 一次产 8 个包；不修改脚本；跑完恢复 `mappings/mapping.json` |
+| 覆盖层旧值 | 已有值一律保留 | 只给没有值的键派生；主文件变了但覆盖层保留旧值时预演警告并链到翻旧账 |
+| 模型输出格式 | Responses json_schema → Chat json_schema → Chat json_object | 兼容性按 endpoint+model+标识缓存；设置页可重新探测 |
+| M2 修正项 | 全部纳入 | 决策审计链、校验输入哈希、修正即时校验、报告导出、术语影响面 |
 
 ---
 
@@ -174,6 +184,8 @@ CREATE TABLE IF NOT EXISTS llm_batches (
   model          TEXT NOT NULL,
   prompt_version TEXT NOT NULL,
   glossary_hash  TEXT NOT NULL,
+  api_style      TEXT NOT NULL DEFAULT 'chat' CHECK (api_style IN ('chat','responses')),
+  format_mode    TEXT NOT NULL DEFAULT 'json_object' CHECK (format_mode IN ('json_schema','json_object','none')),
   entry_count    INTEGER NOT NULL,
   cached         INTEGER NOT NULL DEFAULT 0 CHECK (cached IN (0,1)),
   input_tokens   INTEGER,
@@ -221,6 +233,19 @@ CREATE TABLE IF NOT EXISTS llm_cache (
   last_used_at   TEXT NOT NULL
 ) STRICT;
 
+-- 结构化输出能力缓存：避免反复用已知不支持的档位打 4xx
+CREATE TABLE IF NOT EXISTS llm_capabilities (
+  endpoint         TEXT NOT NULL,
+  model            TEXT NOT NULL,
+  identifier       TEXT NOT NULL DEFAULT '',
+  responses_schema INTEGER NOT NULL DEFAULT 0 CHECK (responses_schema IN (0,1)),
+  chat_schema      INTEGER NOT NULL DEFAULT 0 CHECK (chat_schema IN (0,1)),
+  chat_object      INTEGER NOT NULL DEFAULT 0 CHECK (chat_object IN (0,1)),
+  checked_at       TEXT NOT NULL,
+  last_error_json  TEXT,
+  PRIMARY KEY (endpoint, model, identifier)
+) STRICT;
+
 -- 批量接受批次：用于整批撤回与审计
 CREATE TABLE IF NOT EXISTS bulk_accept_batches (
   id             TEXT PRIMARY KEY,
@@ -248,6 +273,24 @@ CREATE TABLE IF NOT EXISTS review_decisions (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_review_decisions_batch ON review_decisions(batch_id);
 
+-- 裁决修订史：永久保留；打回/批量接受/撤回也记
+CREATE TABLE IF NOT EXISTS decision_revisions (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id         TEXT NOT NULL,
+  key            TEXT NOT NULL,
+  revision       INTEGER NOT NULL,
+  action         TEXT NOT NULL,
+  before_json    TEXT,
+  after_json     TEXT,
+  candidate_json TEXT,
+  evidence_json  TEXT,
+  actor          TEXT,
+  note           TEXT,
+  created_at     TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS ix_decision_revisions_entry
+  ON decision_revisions(run_id, key, id DESC);
+
 -- 确定性校验：每条裁决结果的最新检查
 CREATE TABLE IF NOT EXISTS entry_validations (
   run_id        TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -255,7 +298,7 @@ CREATE TABLE IF NOT EXISTS entry_validations (
   value         TEXT,
   status        TEXT NOT NULL CHECK (status IN ('ok','warn','error','skipped')),
   issues_json   TEXT NOT NULL DEFAULT '[]',
-  glossary_hash TEXT NOT NULL,
+  inputs_hash   TEXT NOT NULL,
   checked_at    TEXT NOT NULL,
   PRIMARY KEY (run_id, key)
 ) STRICT;
@@ -272,6 +315,9 @@ CREATE TABLE IF NOT EXISTS legacy_corrections (
   note         TEXT,
   actor        TEXT NOT NULL,
   status       TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','applied','discarded')),
+  validation_status TEXT CHECK (validation_status IN ('ok','warn','error','skipped')),
+  validation_json   TEXT NOT NULL DEFAULT '[]',
+  checked_at        TEXT,
   created_at   TEXT NOT NULL,
   updated_at   TEXT NOT NULL,
   applied_at   TEXT,
@@ -286,6 +332,7 @@ CREATE TABLE IF NOT EXISTS writebacks (
   status           TEXT NOT NULL CHECK (status IN ('preview','applied','audited','rolled_back','failed')),
   stats_json       TEXT NOT NULL,
   blockers_json    TEXT NOT NULL DEFAULT '[]',
+  warnings_json    TEXT NOT NULL DEFAULT '[]',
   inputs_json      TEXT NOT NULL,
   output_sha1_json TEXT,
   backup_dir       TEXT,
@@ -327,7 +374,7 @@ INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES
   ('llm.usdPerMInput', '0', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   ('llm.usdPerMOutput', '0', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   ('llm.promptVersion', 'memify-v1', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  ('llm.jsonMode', '1', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  ('llm.formatProfile', 'auto', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   ('llm.timeoutMs', '120000', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   ('validation.maxLengthRatio', '2.0', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   ('validation.minLengthRatio', '0.2', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -395,31 +442,35 @@ decision 缺失   → null（待办，阻断写回）
 
 ### 5.5 覆盖层派生顺序（重要）
 
-对每个“本轮写到的键”，`sfw` / `sfc` 按以下优先级取一个值：
+写回时，覆盖层按“**已有值不动，只给没值的键生成**”处理：
 
 ```text
-1. 显式修正：本层存在 legacy_corrections（status=draft）
-2. 术语安全版：把基值里出现的该术语 `zhMeme` 或 `zhCn` 替换成该层的术语变体
-   · sfw 用 term.sfw；没有就不建 sfw 条目
-   · sfc 用 term.sfc ?? term.sfw；都没有就不建 sfc 条目
-3. 通用安全词：按 safe-words.json 的顺序做字面替换
-4. 回退：结果等于主值 → 不建覆盖条目（玩家会看到主文件值）
+对每个本轮写到的键：
+1. 本层有显式修正（legacy_corrections.status=draft）→ 用修正值
+2. 本层已有值 → 原样保留（一律视为人工定稿）
+3. 本层没有值 → 按顺序派生：
+   a. 术语安全版：把基值里出现的该术语 zhMeme / zhCn 替换成该层变体
+      · sfw 用 term.sfw；没有就不建 sfw 条目
+      · sfc 用 term.sfc ?? term.sfw；都没有就不建 sfc 条目
+   b. 通用安全词：按 safe-words.json 的顺序做字面替换
+   c. 回退：结果等于主值 → 不建覆盖条目（玩家看到主文件值）
 ```
 
 补充规则：
 
+- 已有值包括历史人工定稿和旧版本派生值；M2 不区分，一律保留。想改旧值，用“翻旧账修正”显式表达。
+- 主文件值变了、但覆盖层保留旧值时，预演报告列出这些键（`overlay_kept` 警告）并链到翻旧账；**不阻断写回**。
 - 术语替换按被替换串（`zhMeme` / `zhCn`）长度从长到短处理，避免“浮冰”抢先命中“浮冰砖”的一部分。
 - 基值可能是主文件现值、`keep` 得到的官方中文，或 `modify` 的新值；两种写法都要能替换到。
-- 已有覆盖值但本轮派生不出新值（第 2、3 步都无变化）时，**保留旧值**，不当脏数据删掉。
 - 历史兼容键、覆盖层独有的键，不在本轮范围就不动。
-- 已知取舍：M1 没有“哪些覆盖值是人工 curated”的历史标记。M2 的规则是“本轮写到的键按上述顺序重算，本轮没写到的键原样保留”；人工定稿通过“翻旧账修正”表达。这个取舍会写进 README。
+- 这样 5 个 Packed Ice 新键（原本没有覆盖值）会派生；旧的安全版台词不会被冲掉。
 
 ### 5.6 翻旧账修正
 
 - 搜索范围：当前已发布的 `main` / `sfw` / `sfc`（不是本轮快照）。
 - 一条修正 = `{layer, key, beforeValue, afterValue, note}`，保存即 `draft`。
 - 写回时：同一 `(layer, key)` 的修正**压过**本轮裁决；修正的 `beforeValue` 必须与写回时读到的当前值一致，否则 `CORRECTION_CONFLICT` 阻断。
-- 修正也跑校验（占位符/格式/长度/术语），`error` 阻断写回。
+- 修正创建/更新时就跑该层校验（占位符/`§`/换行/空白/长度/术语），结果写回 `validation_status/json/checked_at`；`error` 阻断写回，界面不必等预演就能看到。
 - 写回成功后修正置 `applied`；撤回写回后回到 `draft`。
 - 修订历史永久保留（`audit_log` + 修正行本身）。
 
@@ -430,6 +481,7 @@ decision 缺失   → null（待办，阻断写回）
 - 运行前记录 `mappings/mapping.json` 是否存在及内容；运行后恢复原状（原本不存在就删除），避免在仓库留下工具生成的中间文件。
 - 产物识别：`builds/` 下 mtime ≥ 本次开始时间的 `mcwzh-meme_*.zip`；记录路径、大小、sha1。
 - 打包要求：最近一次写回为 `audited` 且审计通过；否则 `BUILD_PREREQUISITE`。
+- **不修改 `preset_build.js`**：M2 只负责调用、收集日志、恢复中间文件。脚本本身的改进（例如可选方案）在 M3 或仓库其他位置单独提出。
 
 ---
 
@@ -482,8 +534,86 @@ pending ← rework
 | `llm.roundBudgetUsd` | 1.00 | 0 = 不设上限 |
 | `llm.usdPerMInput` / `llm.usdPerMOutput` | 0 | 计价；都为 0 时只统计 tokens，不拦预算 |
 | `llm.promptVersion` | `memify-v1` | 改提示词必须改版本，缓存随之失效 |
-| `llm.jsonMode` | 1 | 优先用 `response_format: json_object`；上游 400 时自动退回普通模式 |
+| `llm.formatProfile` | `auto` | `auto` = Responses json_schema → Chat json_schema → Chat json_object；也可强制 `responses` / `chat` / `object` |
 | `llm.timeoutMs` | 120000 | |
+
+**接口风格与能力探测**：
+
+- 同一 `endpoint + model` 可能支持不同档位，按以下顺序尝试：
+  1. **Responses API** + `text.format = { type: "json_schema", name: "m2_batch", strict: true, schema }`；
+  2. **Chat Completions** + `response_format = { type: "json_schema", json_schema: { name, strict, schema } }`；
+  3. **Chat Completions** + `response_format = { type: "json_object" }`。
+- 每次尝试的成败按 `endpoint + model + 标识` 写入 `llm_capabilities`；下次跳过已知不支持的档位，减少 4xx 无效请求。`identifier` 用于区分同一模型在不同供应商/API 版本下的差异（默认空串）。
+- 只有 **400 / 404 / 422 且错误信息指向“格式/端点/参数不支持”** 才降级；401 / 403 / 429 / 5xx 不降级（5xx 重试，429 退避），避免把鉴权或限流当成格式问题。
+- 设置变更（baseUrl / model / Key / formatProfile）或点“重新探测”时，清空对应能力缓存。
+- 两套 API 的差异：
+
+| | Responses | Chat Completions |
+|---|---|---|
+| 路径 | `POST {baseUrl}/responses` | `POST {baseUrl}/chat/completions` |
+| 消息 | `input`（角色/内容数组） | `messages` |
+| 输出约束 | `text.format` | `response_format` |
+| 输出上限 | `max_output_tokens` | `max_tokens` |
+| 取文本 | `output[].content[].text`（或 SDK 的 `output_text`） | `choices[0].message.content` |
+| usage | `usage.input_tokens` / `output_tokens` | `usage.prompt_tokens` / `completion_tokens` |
+
+- 每批在 `llm_batches.api_style` / `format_mode` 记录实际使用的档位，便于审计与排查。
+
+请求示例：
+
+```http
+// 1) Responses
+POST {baseUrl}/responses
+{
+  "model": "…",
+  "input": [
+    { "role": "system", "content": [{ "type": "input_text", "text": "梗体规则 / 占位符与 § 约束 / 输出约定" }] },
+    { "role": "user",   "content": [{ "type": "input_text", "text": "<批次 JSON>" }] }
+  ],
+  "text": { "format": { "type": "json_schema", "name": "m2_batch", "strict": true, "schema": { "…": "…" } } },
+  "max_output_tokens": 2048,
+  "temperature": 0.3
+}
+
+// 2) Chat Completions
+POST {baseUrl}/chat/completions
+{
+  "model": "…",
+  "messages": [
+    { "role": "system", "content": "梗体规则 / 占位符与 § 约束 / 输出约定" },
+    { "role": "user",   "content": "<批次 JSON>" }
+  ],
+  "response_format": { "type": "json_schema", "json_schema": { "name": "m2_batch", "strict": true, "schema": { "…": "…" } } },
+  "max_tokens": 2048,
+  "temperature": 0.3
+}
+```
+
+批次 JSON（user 消息的内容）示例：
+
+```json
+{
+  "batchId": "block#3",
+  "promptVersion": "memify-v1",
+  "glossaryHash": "sha256:…",
+  "terms": [
+    { "en": "Packed Ice", "zhCn": "浮冰", "zhMeme": "商 品 冰", "sfw": null, "sfc": null, "severity": "error" }
+  ],
+  "entries": [
+    {
+      "key": "block.minecraft.packed_ice_bricks",
+      "en": "Packed Ice Bricks",
+      "zh": "浮冰砖",
+      "main": null,
+      "termHits": ["Packed Ice"],
+      "evidence": [{ "key": "block.minecraft.packed_ice", "value": "商 品 冰" }]
+    }
+  ]
+}
+```
+
+- strict schema 的所有字段都列入 `required`、`additionalProperties: false`；可空字段用 `["string", "null"]`。若上游不接受 union 或 strict 约束，按能力链降级。
+- 请求体不包含 API Key（只在 `Authorization` 头）；不包含整份语言文件、其他 run 或无关条目。
 
 **分批**：
 
@@ -503,7 +633,7 @@ pending ← rework
 - user：
   - 本批用到的已批准术语（只放命中的，字段：en / zhCn / zhMeme / sfw / sfc / severity）。
   - 每条：`key`、英文、官方中文、主文件现值、术语命中摘要、最多 3 条旁证（key + 主文件值）。
-  - 输出 schema 示例。
+  - 输出约定：走 `json_schema` 时提示词只放一句“严格按提供的 schema 输出”；只有退回 `json_object` / 无格式时，才把完整结构写进提示词，避免重复占 token。
 - 返回 schema：
 
 ```ts
@@ -530,9 +660,10 @@ pending ← rework
 
 **失败与重试**：
 
-- 传输错误 / 5xx：同一批重试 1 次。
-- 响应不是合法 JSON 或不符合 schema：不重试（避免重复计费），批次 `failed`，条目保持无候选；UI 标“这批没跑通”，可手动重试。
-- 单批失败不影响其他批；任务最终 `succeeded`，结果里带 `failedBatches`。
+- 传输错误 / 5xx：同一批重试 1 次；429 按 Retry-After 退避后重试。
+- 格式不支持导致的降级不计入失败：按能力链换下一档重发。
+- 三档都不支持，或响应不是合法 JSON / 不符合 schema：不无限重试（避免重复计费），批次 `failed`，条目保持无候选；UI 标“这批没跑通”，可手动重试。
+- 单批失败不影响其他批；任务最终 `succeeded`，结果里带 `failedBatches` 与 `unsupportedFormats`。
 
 **预算**：
 
@@ -542,7 +673,7 @@ pending ← rework
 
 **缓存**：
 
-- `cache_key = sha256(JSON.stringify({ model, promptVersion, glossaryHash, entries, terms, evidence }))`。
+- `cache_key = sha256(JSON.stringify({ model, promptVersion, glossaryHash, apiStyle, formatMode, entries, terms, evidence }))`。
 - 命中时把缓存响应直接归一成候选，批次标 `cached=1`，`usd=0`，不调上游。
 - “重新生成”显式忽略缓存，并在界面提示“会再花一笔”。
 
@@ -576,9 +707,10 @@ pending ← rework
 - `modify` 必须带非空 value。
 - `skip` 清空 `final_value`。
 - 写入裁决后立即对该条做校验（含派生覆盖层），同一事务写 `entry_validations`。
+- 同一事务写 `decision_revisions`（`action=decided`）：before/after 裁决、候选快照（结论/值/旁证/自评分/风险/模型）、引用的旁证键、actor、note。
 - 写审计 `review.decided`。
 
-**打回** `POST /api/runs/:id/entries/:key/rework`：删除裁决行、删除该条校验、写审计（带理由）。
+**打回** `POST /api/runs/:id/entries/:key/rework`：删除裁决行、删除该条校验、写 `decision_revisions`（`action=reworked`，保留 before 快照与理由）、写审计（带理由）。
 
 **套用术语** `POST /api/runs/:id/entries/:key/apply-term`：
 
@@ -624,6 +756,7 @@ pending ← rework
 ```
 
 - 写入 `review_decisions`（`verdict=keep`，带 `batch_id`）与 `bulk_accept_batches`。
+- 每个被接受的行写一条 `decision_revisions`（`action=bulk_accepted`，带 batch_id）；撤回时写 `action=bulk_undone`。
 - 同一筛选重复执行：已裁决的行被跳过，结果幂等。
 - 撤回：`POST /api/runs/:id/entries/bulk-accept/:batchId/undo` 删除该批写入且未被单独改过的裁决（删除时按 `batch_id` 精确匹配），写审计；已撤回的再撤回返回 409。
 
@@ -633,7 +766,7 @@ pending ← rework
 
 - 单条裁决写入时：只算该条；
 - 批量接受：算被接受的行；
-- 术语表变化：`run.glossary_hash` 与当前不一致时，队列/清单读取前整轮惰性重算，同时刷新术语命中与 `entry_validations`（两者都带 `glossary_hash`）；
+- 缓存失效：`run.glossary_hash` 或当前 `inputs_hash` 不一致时，队列/清单读取前整轮惰性重算，同时刷新术语命中与 `entry_validations`；
 - `POST /api/runs/:id/validate`：后台任务全量重算，任务完成把 run 置 `validated`。
 
 **逐条算法**：
@@ -642,6 +775,7 @@ pending ← rework
 2. 按 §5.5 派生 `sfw` / `sfc` 值（不含翻旧账修正；修正单独校验）。
 3. 对主值 + 两个覆盖值逐层跑六类规则；`term` 规则用命中术语的逐层期望值。
 4. 聚合状态与 issues，写入 `entry_validations`。
+5. 计算 `inputs_hash = sha256(canonical({ glossaryHash, thresholds, safeWordsHash, value, derived: { sfw, sfc } }))` 存入；读取时与当前值比较，不一致就重算。
 
 **展示**：
 
@@ -670,12 +804,17 @@ pending ← rework
 {
   "files": { "main": "sha1", "sfw": "sha1", "sfc": "sha1" },
   "glossaryHash": "sha256:…",
+  "safeWordsHash": "sha256(规范化的 safe-words.json)",
   "decisionsDigest": "sha256(规范化裁决)",
   "correctionsDigest": "sha256(规范化修正)"
 }
 ```
 
-6. 写一行 `writebacks`（status=preview，blockers/stats/inputs），返回 `{ writebackId, stats, blockers, idempotent, diffs }`。
+6. 计算 `warnings`（不阻断，只提示）：
+   - `overlay_kept`：主文件值本轮会变，但该键覆盖层已有旧值被保留；
+   - `files_changed_since_diff`：当前文件 sha1 与 M1 `run_layers` 快照不同；
+   - `corrections_pending`：有草稿修正会随本轮生效的键清单。
+7. 写一行 `writebacks`（status=preview，blockers/stats/inputs/audit 为空），返回 `{ writebackId, stats, blockers, warnings, idempotent, diffs }`。
 
 #### 应用
 
@@ -701,7 +840,7 @@ pending ← rework
 
 #### 覆盖层重建
 
-按 §5.5 生成三个层的完整对象：已有键保持原顺序，新键追加；只更新本轮范围内的键。结果与当前文件做差异统计。
+按 §5.5 处理本轮范围内的键：已有值保持不变，只补充没有值的键；已有键保持原顺序，新键追加。结果与当前文件做差异统计。
 
 #### 撤回
 
@@ -744,6 +883,7 @@ pending ← rework
 **修正 CRUD**：
 
 - `POST` 创建/覆盖（同层同键唯一，已有 draft 则更新）；
+- 创建/更新时立即跑该层校验，把 `validation_status / validation_json / checked_at` 写回行；草稿列表直接显示徽标，`error` 修正参与写回阻断；
 - `PATCH` 改值/备注；
 - `DELETE` 丢弃 draft；
 - 写审计 `legacy.corrected` / `legacy.discarded`。
@@ -770,9 +910,11 @@ pending ← rework
 
 | Method | Path | 用途 | 说明 |
 |---|---|---|---|
-| GET | `/api/settings` | 设置 | **变更**：返回 `llm` 配置（Key 打码为 `apiKeySet`）、校验阈值 |
+| GET | `/api/settings` | 设置 | **变更**：返回 `llm` 配置（Key 打码为 `apiKeySet`）、校验阈值、格式能力摘要 |
 | PATCH | `/api/settings` | 改设置 | **变更**：接受 LLM / 阈值字段；`apiKey` 只写；`clearApiKey` |
 | POST | `/api/settings/llm/test` | 试连模型 | 发一条最小请求，返回模型回显/延迟/错误 |
+| GET | `/api/settings/llm/capabilities` | 格式能力矩阵 | 各 endpoint/model 的 Responses/Chat schema/object 支持情况 |
+| DELETE | `/api/settings/llm/capabilities` | 清空能力缓存 | 下次请求重新探测；“重新探测”按钮走这里 |
 | POST | `/api/runs/:id/generate` | 生成提案（异步） | `{ category?, prefixes?, batchSize?, regenerate? }` → 202 |
 | GET | `/api/runs/:id/batches` | 批次与成本 | 列表 + 汇总 tokens/usd/失败批 |
 | POST | `/api/runs/:id/batches/:batchId/retry` | 重跑单批 | 202 |
@@ -780,14 +922,18 @@ pending ← rework
 | PATCH | `/api/runs/:id/entries/:key` | 单条裁决 | `{ verdict, value?, note?, expectedRevision? }` |
 | POST | `/api/runs/:id/entries/:key/rework` | 打回 | `{ note }` |
 | POST | `/api/runs/:id/entries/:key/apply-term` | 套用术语 | `{ glossaryId? }`，返回建议值 |
+| GET | `/api/runs/:id/entries/:key/revisions` | 裁决修订史 | `decision_revisions`，倒序 |
 | POST | `/api/runs/:id/entries/bulk-accept` | 批量接受 KEEP | 护栏 + `confirm:true` |
 | POST | `/api/runs/:id/entries/bulk-accept/:batchId/undo` | 撤回该批 | 幂等/冲突 |
 | POST | `/api/runs/:id/validate` | 全量校验（异步） | 202 |
 | GET | `/api/runs/:id/validations` | 校验清单 | `status=error|warn|ok|pending` + 分页 |
-| POST | `/api/runs/:id/writeback/preview` | 写回预演 | 返回统计/阻断/指纹 |
+| POST | `/api/runs/:id/writeback/preview` | 写回预演 | 返回统计/阻断/警告/指纹 |
 | POST | `/api/runs/:id/writeback/apply` | 正式写回 | `{ writebackId, confirm:true }` |
 | POST | `/api/runs/:id/writeback/rollback` | 撤回写回 | `{ writebackId, confirm:true }` |
 | GET | `/api/runs/:id/writeback` | 最近写回 | 含审计结果 |
+| GET | `/api/runs/:id/writeback/:writebackId/report` | 写回+复查报告 | `format=md|json`，可下载 |
+| GET | `/api/runs/:id/report` | 本轮汇总报告 | 版本/裁决统计/校验/成本/写回/复查，`format=md|json` |
+| GET | `/api/glossary/:id/impact` | 术语影响面 | 主文件/覆盖层/本轮候选各命中多少条 |
 | GET | `/api/runs/:id/legacy` | 翻旧账搜索 | `q/layer/page` |
 | POST | `/api/runs/:id/legacy` | 新建修正 | `{ layer,key,afterValue,note }` |
 | PATCH | `/api/runs/:id/legacy/:id` | 改修正 | |
@@ -823,7 +969,8 @@ pending ← rework
   },
   "validation": {
     "status": "ok",
-    "issues": []
+    "issues": [],
+    "inputsHash": "sha256:…"
   }
 }
 ```
@@ -836,6 +983,7 @@ pending ← rework
 |---|---|---|
 | 409 | `LLM_NOT_CONFIGURED` | 没填 baseUrl / model / Key |
 | 409 | `LLM_BUDGET_EXCEEDED` | 开始生成时预算已用尽 |
+| 502 | `LLM_FORMAT_UNSUPPORTED` | Responses/Chat schema/object 三档都不被上游接受 |
 | 502 | `LLM_UPSTREAM_ERROR` | 模型网络/格式错误，`details.phase='llm'`、`details.batchId` |
 | 404 | `BATCH_NOT_FOUND` | 批次不存在 |
 | 409 | `PENDING_ENTRIES` | 写回时仍有待裁决，`details.count/sample` |
@@ -864,7 +1012,7 @@ event: progress
 data: {"phase":"llm_batch","progress":0.42,"message":"batch block#3 已完成（12/28 批），已花 $0.14"}
 
 event: done
-data: {"status":"succeeded","result":{"batches":28,"failed":1,"skippedBudget":0,"tokens":{"input":18230,"output":9040},"usd":0.21}}
+data: {"status":"succeeded","result":{"batches":28,"failed":1,"skippedBudget":0,"apiStyle":"responses","formatMode":"json_schema","tokens":{"input":18230,"output":9040},"usd":0.21}}
 ```
 
 ### 8.5 示例：预演被拦
@@ -876,6 +1024,9 @@ data: {"status":"succeeded","result":{"batches":28,"failed":1,"skippedBudget":0,
   "blockers": [
     { "code": "PENDING_ENTRIES", "message": "还有 13 条未裁决", "details": { "count": 13 } },
     { "code": "VALIDATION_ERRORS", "message": "3 条有严重校验问题", "details": { "count": 3 } }
+  ],
+  "warnings": [
+    { "code": "overlay_kept", "message": "5 个键的主文件值会变，但覆盖层保留旧值", "details": { "keys": ["…"] } }
   ],
   "idempotent": false,
   "diffs": { "main": [{ "key": "…", "before": "…", "after": "…" }] }
@@ -946,10 +1097,24 @@ export interface DecisionDto {
   batchId: string | null;
 }
 
+export interface DecisionRevisionDto {
+  id: number;
+  key: string;
+  revision: number;
+  action: 'decided' | 'reworked' | 'bulk_accepted' | 'bulk_undone';
+  before: DecisionDto | null;
+  after: DecisionDto | null;
+  candidate: CandidateDto | null;
+  evidenceKeys: string[];
+  actor: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
 export interface EntryValidationDto {
   status: ValidationStatus;
   issues: ValidationIssue[];
-  glossaryHash: string;
+  inputsHash: string;
   checkedAt: string;
 }
 
@@ -983,6 +1148,7 @@ export interface WritebackPreviewDto {
   writebackId: string;
   stats: WritebackStats;
   blockers: WritebackBlocker[];
+  warnings: WritebackBlocker[];
   idempotent: boolean;
   inputs: WritebackInputs;
 }
@@ -990,6 +1156,7 @@ export interface WritebackPreviewDto {
 export interface WritebackInputs {
   files: Record<Layer, string>;
   glossaryHash: string;
+  safeWordsHash: string;
   decisionsDigest: string;
   correctionsDigest: string;
 }
@@ -1012,6 +1179,7 @@ export interface WritebackDto {
   status: 'preview' | 'applied' | 'audited' | 'rolled_back' | 'failed';
   stats: WritebackStats;
   blockers: WritebackBlocker[];
+  warnings: WritebackBlocker[];
   inputs: WritebackInputs;
   audit: WritebackAudit | null;
   backupDir: string | null;
@@ -1031,6 +1199,7 @@ export interface LegacyCorrectionDto {
   note: string | null;
   actor: string;
   status: 'draft' | 'applied' | 'discarded';
+  validation: { status: ValidationStatus | null; issues: ValidationIssue[] };
   createdAt: string;
   updatedAt: string;
   appliedAt: string | null;
@@ -1061,9 +1230,32 @@ export interface LlmSettingsDto {
   usdPerMInput: number;
   usdPerMOutput: number;
   promptVersion: string;
-  jsonMode: boolean;
+  formatProfile: 'auto' | 'responses' | 'chat' | 'object';
   timeoutMs: number;
+  capabilities: LlmCapabilityDto[];
 }
+
+export interface LlmCapabilityDto {
+  endpoint: string;
+  model: string;
+  identifier: string;
+  responsesSchema: boolean;
+  chatSchema: boolean;
+  chatObject: boolean;
+  checkedAt: string;
+  lastError: string | null;
+}
+
+export interface GlossaryImpactDto {
+  glossaryId: string;
+  main: number;
+  sfw: number;
+  sfc: number;
+  candidates: number;
+  decisions: number;
+}
+
+export type ReportFormat = 'md' | 'json';
 ```
 
 ### 9.2 Provider（实装 M1 契约）
@@ -1076,6 +1268,24 @@ export interface LlmProvider {
   generate(input: LlmBatchInput, signal: AbortSignal): Promise<LlmBatchResult>;
 }
 
+export interface LlmFormatAttempt {
+  apiStyle: 'responses' | 'chat';
+  formatMode: 'json_schema' | 'json_object' | 'none';
+}
+
+export interface LlmCapabilityStore {
+  get(endpoint: string, model: string, identifier?: string): LlmCapabilityDto | null;
+  record(
+    endpoint: string,
+    model: string,
+    identifier: string,
+    attempt: LlmFormatAttempt,
+    ok: boolean,
+    error?: string,
+  ): void;
+  clear(endpoint?: string, model?: string, identifier?: string): void;
+}
+
 export class OpenAiCompatibleProvider implements LlmProvider {
   constructor(private readonly options: {
     baseUrl: string;
@@ -1083,10 +1293,11 @@ export class OpenAiCompatibleProvider implements LlmProvider {
     model: string;
     temperature: number;
     maxTokens: number;
-    jsonMode: boolean;
+    formatProfile: 'auto' | 'responses' | 'chat' | 'object';
     usdPerMInput: number;
     usdPerMOutput: number;
     timeoutMs: number;
+    capabilities: LlmCapabilityStore;
   }) {}
 
   readonly id = 'openai-compatible';
@@ -1126,7 +1337,7 @@ export function lintEntry(context: {
   layers: LayerValues;
   terms: TermHit[];
   thresholds: ValidationThresholds;
-}): EntryValidationDto;
+}): EntryValidationDto;  // 内含 inputsHash
 ```
 
 ### 9.4 写回计划
@@ -1135,6 +1346,7 @@ export function lintEntry(context: {
 export interface WritebackPlan {
   stats: WritebackStats;
   blockers: WritebackBlocker[];
+  warnings: WritebackBlocker[];
   inputs: WritebackInputs;
   main: Record<string, string>;
   sfw: Record<string, string>;
@@ -1190,7 +1402,7 @@ export function buildWritebackPlan(deps: {
 - 行详情抽屉（编辑器）：
   - 三段：AI 建议（结论/值/旁证/自评分/风险/是否缓存）、当前值（主/`sfw`/`sfc`/基线）、校验问题（逐层）。
   - 操作：`跟官方`、`改写`（文本框）、`跳过`、`打回`、`套用术语`、`存为术语`。
-  - 保存前显示“将写入主文件的值”。
+  - 保存前显示“将写入主文件的值”；抽屉里可打开“裁决修订史”（`decision_revisions`）。
 - 批量条：勾选筛选结果后显示“接受 KEEP（N 条）”，必须先点“点名这一批”，再确认；执行后显示 accepted/skipped 原因与“撤回这一批”。
 - 空状态：没有术语 → 链到术语表；没有候选 → 链到总览生成；全部裁完 → 链到校验/写回。
 
@@ -1202,7 +1414,8 @@ export function buildWritebackPlan(deps: {
 
 ### 10.5 写回页
 
-- 预演报告：三层 added/changed/kept/removed、翻旧账统计、阻断列表、即将改动的键样例。
+- 预演报告：三层 added/changed/kept/removed、翻旧账统计、阻断列表、警告列表（`overlay_kept` / `files_changed_since_diff`）、即将改动的键样例。
+- 报告导出：写回+复查报告、本轮汇总都可下载 Markdown / JSON。
 - 阻断时按钮禁用，并逐条给出“去处理”的链接（待办/校验/修正冲突）。
 - 写回确认对话框：列出三个文件路径、备份位置、影响条数；必须输入/勾选确认。
 - 写回后：审计结果、备份位置、撤回按钮；审计 issue 逐条展示。
@@ -1212,7 +1425,7 @@ export function buildWritebackPlan(deps: {
 
 - 搜索框 + 层筛选 + 分页；结果表：层、key、当前值、是否在本轮、是否有裁决。
 - 行内编辑 → 保存为修正（草稿）；备注必填可空。
-- 草稿列表：层级、键、旧值→新值、备注、丢弃按钮。
+- 草稿列表：层级、键、旧值→新值、备注、校验徽标（即时结果）、丢弃按钮。
 - 顶部提示：“这些修正会随本轮写回一起生效，并压过同一键的本轮裁决。”
 
 ### 10.7 打包页
@@ -1221,9 +1434,16 @@ export function buildWritebackPlan(deps: {
 - “开始打包”确认后显示流式日志、耗时、8 个产物（路径/大小/时间）。
 - 失败保留日志末尾，不冒充成功。
 
-### 10.8 设置
+### 10.8 术语页
 
-- LLM：base URL、模型、Key（密码框，占位显示“已保存/未设置”）、温度、maxTokens、批次大小、预算、计价、超时、JSON 模式；“试连”按钮。
+- 列表与编辑沿用 M1；新增“影响面”按钮：
+  - 调 `GET /api/glossary/:id/impact`，展示主文件、`sfw`、`sfc`、本轮候选、已裁决各命中多少条；
+  - 改值/批准前先看影响面，避免“改一个词，以为只动几条”。
+
+### 10.9 设置
+
+- LLM：base URL、模型、Key（密码框，占位显示“已保存/未设置”）、温度、maxTokens、批次大小、预算、计价、超时、格式档位（auto / responses / chat / object）；“试连”与“重新探测”按钮。
+- 能力矩阵：按 endpoint+model 展示 Responses schema / Chat schema / Chat object 是否可用、最近探测时间与错误；“重新探测”会清空缓存后重试。
 - 校验：长度比上下限、绝对长度上限。
 - 安全词：显示 `safe-words.json` 路径、条数、只读预览（M2 手工编辑）。
 - 路径与能力状态沿用 M1。
@@ -1236,14 +1456,14 @@ export function buildWritebackPlan(deps: {
 
 | 文件 | 覆盖 |
 |---|---|
-| `llm.test.ts` | 假 OpenAI 服务：分批/前缀分组、缓存命中不计费、预算停止、非法 JSON 失败、证据过滤、MODIFY 无旁证降级 REVIEW、Key 不出现在日志/响应 |
-| `decision.test.ts` | keep 解析官方值、modify 必填、skip、revision 冲突、打回、批量护栏/幂等/撤回、apply-term（浮冰→商 品 冰） |
-| `validation.test.ts` | `%s/%d/%1$s/%%` 类型/数量/顺序、`§` 序列、换行位置、首尾空格、NBSP、长度比、术语逐层、严重度聚合、skip |
-| `writeback.test.ts` | 主文件保序/新增插入/不删除历史键、覆盖层派生顺序、旧值保留、统计、预演指纹、apply 原子写、备份、幂等、外部改动冲突、撤回 |
+| `llm.test.ts` | 假 OpenAI 服务：分批/前缀分组、Responses 与 Chat 两套解析、三档降级（schema→object→none）、能力缓存命中后不再发 4xx、401/429 不降级、缓存命中不计费、预算停止、非法 JSON 失败、证据过滤、MODIFY 无旁证降级 REVIEW、Key 不出现在日志/响应 |
+| `decision.test.ts` | keep 解析官方值、modify 必填、skip、revision 冲突、打回、批量护栏/幂等/撤回、apply-term（浮冰→商 品 冰）、`decision_revisions` 记录 before/after/候选快照 |
+| `validation.test.ts` | `%s/%d/%1$s/%%` 类型/数量/顺序、`§` 序列、换行位置、首尾空格、NBSP、长度比、术语逐层、严重度聚合、skip、阈值/安全词变化后 `inputs_hash` 失效重算 |
+| `writeback.test.ts` | 主文件保序/新增插入/不删除历史键、**已有覆盖值一律保留**、无值键派生顺序、`overlay_kept` 警告、统计、预演指纹（含 safeWordsHash）、apply 原子写、备份、幂等、外部改动冲突、撤回 |
 | `audit.test.ts` | 重复键、键数减少、格式/缩进/尾换行、无关键改动、再预演零变化 |
-| `legacy.test.ts` | 三层搜索、修正压过裁决、beforeValue 冲突、修正校验、撤回后回草稿 |
+| `legacy.test.ts` | 三层搜索、修正压过裁决、beforeValue 冲突、修正即时校验、撤回后回草稿 |
 | `build.test.ts` | 前置检查、假 spawn、日志捕获、产物扫描、mapping.json 恢复 |
-| `api.test.ts`（扩展） | 新增端点、错误码、SSE、Origin、乐观锁、写回阻断/成功/撤回 |
+| `api.test.ts`（扩展） | 新增端点、错误码、SSE、Origin、乐观锁、写回阻断/成功/撤回、报告导出、术语影响面、能力矩阵/重新探测 |
 
 测试全部用临时目录与假 HTTP/spawn，不访问真实模型、不写仓库语言文件（用 fixture 仓库副本）。
 
@@ -1259,6 +1479,7 @@ export function buildWritebackPlan(deps: {
    预期：批次进度、tokens、花费可见；失败批次有标记且可重试
 
 3. 评审
+   · 术语页先看 Packed Ice 的影响面：主文件 / sfw / sfc / 本轮候选各多少条
    · 按“术语未译/违约”筛 → Packed Ice 相关 5 条显示命中
    · 逐条“套用术语” → 值变成“商 品 冰…”（如“商 品 冰砖”）
    · 批量接受 KEEP（先点名这一批）→ 剩余低风险行清零
@@ -1267,10 +1488,11 @@ export function buildWritebackPlan(deps: {
    预期：待办=0；校验 error=0、warn 可解释
 
 4. 写回
-   · 预演：主文件与覆盖层 added/changed 数量、翻旧账统计
+   · 预演：主文件与覆盖层 added/changed 数量、翻旧账统计、overlay_kept 警告
    · 确认写回 → 备份生成 → 审计 ok
    · 再预演一次 → “零变化”（幂等）
-   预期：zh_meme 中 5 个 Packed Ice 键为“商 品 冰…”；sfc/sfw 按变体/安全词派生；历史兼容键仍在
+   · 导出写回+复查报告与本轮汇总（md/json）
+   预期：zh_meme 中 5 个 Packed Ice 键为“商 品 冰…”；**原本已有值的 sfc/sfw 不变**；没有值的键才按变体/安全词派生；历史兼容键仍在
 
 5. 翻旧账
    · 搜“浮冰”定位一条历史旧文本 → 改成“商 品 冰”
@@ -1284,15 +1506,19 @@ export function buildWritebackPlan(deps: {
 7. 负向
    · 把某条译文的 %s 删掉 → 校验 error → 写回被 PENDING/VALIDATION_ERRORS 拦住
    · 模型返回坏 JSON → 该批 failed，其余批照常
+   · 上游拒绝 Responses schema → 自动降到 Chat schema/object；第二次生成不再打被拒的档位（能力缓存）
+   · 手工改一条已有 sfc 值对应键的主文件 → 预演提示 overlay_kept，写回后 sfc 旧值仍在
    · 预算设 $0.01 → 跑到上限停止，剩余批次标 skipped_budget
    · 写回后手工改 zh_meme 再撤回 → FILE_CHANGED
 ```
 
 ### 11.3 M2 完成定义
 
-- `pnpm test` 全绿（预计 90+ 用例）；`pnpm typecheck` 通过；`pnpm build && pnpm start` 可运行。
+- `pnpm test` 全绿（预计 100+ 用例）；`pnpm typecheck` 通过；`pnpm build && pnpm start` 可运行。
 - 26.4-rc-1 全流程走通，Packed Ice 5 条术语违约可一键修正并写回。
-- 写回前零待办、零 error；写回后可复查、可撤回、幂等。
+- 写回前零待办、零 error；写回后可复查、可撤回、幂等；已有覆盖值不被覆盖，`overlay_kept` 警告可见。
+- 写回+复查报告与本轮汇总可导出 Markdown/JSON；术语页可查影响面。
+- Responses/Chat 三档能力链生效：被拒的档位不再重复发 4xx；401/403/429 不被误降级。
 - 翻旧账能搜索、修改、随写回生效、审计留痕。
 - 打包产出 8 个 zip，且不留下 `mappings/mapping.json` 等工具中间文件。
 - Key 不出现在界面、日志、导出、审计里。
@@ -1321,6 +1547,8 @@ export function buildWritebackPlan(deps: {
 | 温度 | 0.3 | 设置页 |
 | 最大输出 tokens | 2048 | 设置页 |
 | 请求超时 | 120s | 设置页 |
+| 格式档位 | `auto`（Responses schema → Chat schema → Chat object） | 设置页；强制档位用于排障 |
+| 能力缓存 | 按 endpoint+model+标识持久化，无自动过期 | 设置页“重新探测”清空 |
 | 每批旁证 | 3 条 | 代码常量（M3 可调） |
 | prompt 版本 | `memify-v1` | 设置页；改提示词必须升版本 |
 | 长度比 | 0.2 – 2.0 | 设置页 |
@@ -1343,15 +1571,16 @@ export function buildWritebackPlan(deps: {
 
 ## 14. 实施顺序
 
-1. **迁移与设置**：`0002` 迁移、LLM/阈值设置读写（Key 打码）、`safe-words.json`、能力状态更新。
-2. **校验引擎**：六类规则 + 聚合 + 测试（可独立于 AI 先做）。
-3. **裁决与批量**：单条裁决/打回/套用术语、批量护栏/撤回、队列读模型扩展、前端评审编辑器。
-4. **AI 提案**：provider、分批、提示词、旁证、缓存、预算、失败降级、SSE、成本展示。
-5. **写回**：计划/合并/覆盖层/预演/apply/备份/撤回/审计。
-6. **翻旧账**：搜索、修正 CRUD、并入写回、审计。
-7. **打包**：调用 `preset_build.js`、日志、产物、`mapping.json` 恢复。
-8. **前端引导**：步骤条、下一步按钮、任务恢复、M1 遗留体验修复。
-9. **验收**：26.4-rc-1 全流程、负向用例、README 更新、设计文档标记实现。
+1. **迁移与设置**：`0002` 迁移、LLM/阈值/格式档位设置（Key 打码）、`llm_capabilities`、`safe-words.json`、能力状态更新。
+2. **校验引擎**：六类规则 + 聚合 + `inputs_hash` + 测试（可独立于 AI 先做）。
+3. **裁决与批量**：单条裁决/打回/套用术语、`decision_revisions`、批量护栏/撤回、队列读模型扩展、前端评审编辑器。
+4. **AI 提案**：两套 API、三档能力链与缓存、分批、提示词、旁证、提案缓存、预算、失败降级、SSE、成本展示。
+5. **写回**：计划/合并/覆盖层保留旧值/预演（含 warnings）/apply/备份/撤回/审计。
+6. **翻旧账**：搜索、修正 CRUD、即时校验、并入写回、审计。
+7. **审计与报告**：裁决修订史查看、写回/复查/本轮汇总导出、术语影响面。
+8. **打包**：调用 `preset_build.js`、日志、产物、`mapping.json` 恢复。
+9. **前端引导**：步骤条、下一步按钮、任务恢复、能力矩阵、M1 遗留体验修复。
+10. **验收**：26.4-rc-1 全流程、负向用例、README 更新、设计文档标记实现。
 
 每完成 2–3 步跑一次 `pnpm test` + `pnpm typecheck`，避免最后一次性收账。
 
@@ -1364,6 +1593,8 @@ export function buildWritebackPlan(deps: {
 1. **AI 默认不配置也能用**：没填模型时所有人工流程（裁决/校验/写回/打包）照常可用；只有点“生成建议”才报 `LLM_NOT_CONFIGURED`。
 2. **候选只保留最新一份**：重新生成覆盖 `candidates`；历史批次与成本留在 `llm_batches`，不提供“候选版本回滚”。
 3. **写回是同步请求**：三文件各约 1 MB，备份+写+审计在请求内完成；打包/生成/全量校验才是异步任务。
-4. **覆盖层 curated 的取舍**：见 §5.5——本轮写到的键重算，本轮没写到的键保留；人工定稿通过翻旧账表达。
+4. **覆盖层旧值**：见 §5.5——已有值一律保留；只给没有值的键派生；主文件变了但覆盖层保留旧值时预演警告。
 5. **打包一次全量**：不提供单独选某个 zip 的能力，因为 `preset_build.js` 一次就产 8 个。
 6. **翻旧账修正不能删键**：只能改值；空值是否允许按上游语言文件规则处理（M2 允许空串，但不新增空值键）。
+7. **模型输出按能力链降级**：Responses `json_schema` → Chat `json_schema` → Chat `json_object`；三档都不支持时批次失败，不无限重试。
+8. **审计、报告、影响面**：裁决修订史永久保留；写回/复查/本轮汇总可导出；术语页可查影响面。
