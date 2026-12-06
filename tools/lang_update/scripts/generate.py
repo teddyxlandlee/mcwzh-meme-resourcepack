@@ -68,6 +68,13 @@ from common import (
     write_jsonl_atomic,
     write_json_atomic,
 )
+from glossary import (
+    approved_entries,
+    for_llm,
+    glossary_hash,
+    load_glossary,
+    select_entries,
+)
 
 OUTPUT_CHARS_PER_ENTRY = 200
 BATCH_SIZE = 20
@@ -111,7 +118,7 @@ BATCH_SCHEMA: dict[str, Any] = {
 
 
 # ---------------------------------------------------------------------------
-# Prompts (version meme-v1.1; see PROMPT_VERSION in common.py)
+# Prompts (version meme-v1.2; see PROMPT_VERSION in common.py)
 # ---------------------------------------------------------------------------
 
 SYSTEM_PROMPT = """你是“梗体中文”项目的资深译者与审校。你的工作不是把英文逐字翻译成中文，而是在官方简体中文（zh_cn）的基础上，判断是否需要改写，并在改写时延续项目既有的语言风格。
@@ -122,6 +129,7 @@ SYSTEM_PROMPT = """你是“梗体中文”项目的资深译者与审校。你�
 - zh_cn：Minecraft 官方简体中文。
 - neighbors：历史上相似键的记录，包含 key、en_us、zh_cn、zh_meme、decision（memified/kept）。这些是证据，不是必须模仿的模板。
 - lexicon：与当前族相关的术语命中（英文/中文/梗体/计数）。
+- glossary：本项目已批准的术语表（可能为空）。每条含 en_us、zh_cn、zh_meme，可选 sfw/sfc 与 notes。
 - filters：可选的敏感词映射说明（仅用于判断是否需要 sfc/sfw，不是让你直接替换）。
 
 ## 决策
@@ -130,6 +138,13 @@ SYSTEM_PROMPT = """你是“梗体中文”项目的资深译者与审校。你�
 - MODIFY：适合改写，且你能指出至少两个真实的 evidence_key。zh_meme 是你的候选。
 - REVIEW：上下文不足、风险高、或你不确定。zh_meme 输出空字符串，并在 questions 中写清楚人需要确认什么。
 - SKIP：该键不应进入本次更新（例如空值、测试字符串）。zh_meme 输出空字符串。
+
+## 术语表（硬约束，优先于你的判断）
+- 只要 glossary 条目的英文术语按整词出现在 en_us 中（忽略大小写），你的 zh_meme 必须包含该条目的 zh_meme。
+- 官方 zh_cn 用的是 zh_cn 译法时也要替换成 zh_meme；不要给表内术语另造译法，也不要只改半个词。
+- 术语命中导致 zh_meme 与 zh_cn 不同时，本条必须判 MODIFY，不要判 KEEP。
+- notes 同样是约束（例如复合词的写法）；sfw/sfc 只用于覆盖层，主文件候选一律用 zh_meme。
+- 术语表优先于同族模板与历史邻居；如果两者冲突，以术语表为准。
 
 ## 硬约束
 1. 语义和功能正确优先于幽默。UI 按钮、错误信息、命令反馈必须保留原意和可操作性。
@@ -146,10 +161,11 @@ SYSTEM_PROMPT = """你是“梗体中文”项目的资深译者与审校。你�
 {"results": [{"key": "string", "status": "KEEP|MODIFY|REVIEW|SKIP", "zh_meme": "string（KEEP 时等于 zh_cn；REVIEW/SKIP 时为空字符串）", "alternatives": ["string"], "rationale": "中文，最多两句，说明依据", "evidence_keys": ["string"], "confidence": 0.0, "flags": ["string"], "questions": ["string"]}]}
 
 ## 判断顺序
-1. 这条文本的功能是否依赖精确措辞？是 → KEEP 或 REVIEW。
-2. 官方中文是否已经自然、简洁、准确？是 → KEEP。
-3. 是否有同族/同后缀/同基名的历史证据？有 → 按证据改写；没有 → REVIEW 或保守 KEEP。
-4. 改写后是否更长、更难读、更容易误解？是 → KEEP 或换更短的候选。
+1. 这条文本是否命中 glossary 的术语？命中且官方未用 zh_meme → MODIFY，按术语表改写。
+2. 这条文本的功能是否依赖精确措辞？是 → KEEP 或 REVIEW。
+3. 官方中文是否已经自然、简洁、准确？是 → KEEP。
+4. 是否有同族/同后缀/同基名的历史证据？有 → 按证据改写；没有 → REVIEW 或保守 KEEP。
+5. 改写后是否更长、更难读、更容易误解？是 → KEEP 或换更短的候选。
 
 ## 证据使用
 - evidence_keys 必须是 neighbors 或 lexicon 中真实出现的键。
@@ -168,6 +184,7 @@ def build_user_payload(
     family: str,
     entries: list[dict[str, Any]],
     retrieve_by_key: dict[str, dict[str, Any]],
+    glossary: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     neighbors: list[dict[str, Any]] = []
     lexicon: list[dict[str, Any]] = []
@@ -206,7 +223,8 @@ def build_user_payload(
         ],
         "neighbors": neighbors[:30],
         "lexicon": lexicon[:20],
-        "notes": "同一批请保持术语一致；不确定的条目给 REVIEW。MODIFY 至少给两个 evidence_keys。",
+        "glossary": [for_llm(entry) for entry in (glossary or [])],
+        "notes": "同一批请保持术语一致；glossary 是硬约束；不确定的条目给 REVIEW。MODIFY 至少给两个 evidence_keys。",
     }
 
 
@@ -868,16 +886,51 @@ def _batches(diff: dict[str, Any]) -> list[tuple[str, list[dict[str, Any]]]]:
     return batches
 
 
+def _batch_glossary(
+    batch_entries: list[dict[str, Any]],
+    retrieve_by_key: dict[str, dict[str, Any]],
+    glossary_entries: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Cherry-pick the glossary rows that mention this batch."""
+
+    if not glossary_entries:
+        return []
+    en_texts: list[str] = []
+    zh_texts: list[str] = []
+    for entry in batch_entries:
+        en_texts.append(str(entry.get("en_us") or ""))
+        zh_texts.append(str(entry.get("zh_cn") or ""))
+        for neighbor in (retrieve_by_key.get(str(entry.get("key")), {}) or {}).get(
+            "neighbors", []
+        ):
+            en_texts.append(str(neighbor.get("en_us") or ""))
+            zh_texts.append(str(neighbor.get("zh_cn") or ""))
+    return select_entries(
+        glossary_entries,
+        en_texts=[text for text in en_texts if text],
+        zh_texts=[text for text in zh_texts if text],
+        keys=[str(entry.get("key") or "") for entry in batch_entries],
+    )
+
+
 def _estimate_total_cost(
     settings: dict[str, Any],
     batches: list[tuple[str, list[dict[str, Any]]]],
     retrieve_by_key: dict[str, dict[str, Any]],
     target: str,
+    glossary_entries: list[dict[str, Any]] | None = None,
 ) -> float:
     total = 0.0
     for index, (family, entries) in enumerate(batches):
         batch_id = f"{target}/{family}-{index + 1:02d}"
-        user = build_user_payload(batch_id, target, family, entries, retrieve_by_key)
+        user = build_user_payload(
+            batch_id,
+            target,
+            family,
+            entries,
+            retrieve_by_key,
+            _batch_glossary(entries, retrieve_by_key, glossary_entries or []),
+        )
         input_tokens = approx_tokens(SYSTEM_PROMPT) + approx_tokens(
             json.dumps(user, ensure_ascii=False)
         )
@@ -925,6 +978,13 @@ def generate(
 
     batches = _batches(diff)
     progress = load_progress(run_dir, target)
+    glossary_entries = approved_entries(load_glossary())
+    glossary_info = {
+        "sha1": glossary_hash(glossary_entries),
+        "approved": len(glossary_entries),
+    }
+    if glossary_entries:
+        print(f"  术语表：{len(glossary_entries)} 条 approved（按批 cherry-pick）")
 
     # Import path: externally generated candidates (DSH workflow, manual JSONL).
     if from_jsonl:
@@ -999,7 +1059,9 @@ def generate(
                     "LANG_UPDATE_MODEL=... && python scripts/generate.py runs/%s" % target
                 ),
             )
-        estimated = _estimate_total_cost(settings, batches, retrieve_by_key, target)
+        estimated = _estimate_total_cost(
+            settings, batches, retrieve_by_key, target, glossary_entries
+        )
         if max_cost is not None and estimated > max_cost:
             raise CliError(
                 f"预计成本 ${estimated:.4f} 超过 --max-cost ${max_cost:.4f}",
@@ -1029,6 +1091,7 @@ def generate(
         batches_done=0,
         cache_hits=0,
         estimated_cost_usd=round(estimated, 6),
+        glossary=glossary_info,
     )
 
     by_key: dict[str, dict[str, Any]] = {}
@@ -1044,9 +1107,14 @@ def generate(
     for index, (family, batch_entries) in enumerate(batches):
         batch_id = f"{target}/{family}-{index + 1:02d}"
         keys = [str(e["key"]) for e in batch_entries]
+        batch_glossary = _batch_glossary(
+            batch_entries, retrieve_by_key, glossary_entries
+        )
         print(
             f"  → {batch_id}（{index + 1}/{len(batches)}，"
-            f"{len(batch_entries)} 条）开始",
+            f"{len(batch_entries)} 条"
+            + (f"，术语 {len(batch_glossary)} 条" if batch_glossary else "")
+            + "）开始",
             flush=True,
         )
 
@@ -1066,7 +1134,12 @@ def generate(
             )
         else:
             cache_key = batch_key(
-                target, family, keys, PROMPT_VERSION, settings["model"]
+                target,
+                family,
+                keys,
+                PROMPT_VERSION,
+                settings["model"],
+                extra=glossary_hash(batch_glossary),
             )
             cached = None if no_cache else _cache_read(settings["model"], cache_key)
             if cached and isinstance(cached.get("response"), dict):
@@ -1085,7 +1158,12 @@ def generate(
                 )
             else:
                 user_payload = build_user_payload(
-                    batch_id, target, family, batch_entries, retrieve_by_key
+                    batch_id,
+                    target,
+                    family,
+                    batch_entries,
+                    retrieve_by_key,
+                    batch_glossary,
                 )
                 response = None
                 last_error: Exception | None = None

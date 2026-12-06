@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -79,6 +81,12 @@ class SheetTests(unittest.TestCase):
             _row("block.b2", queue="B"),
             _row("block.c1", queue="C", decision="accepted", status="KEEP"),
         ]
+        self.glossary_path = Path(self.tmp.name) / "glossary.json"
+        self._env = mock.patch.dict(
+            os.environ, {"LANG_UPDATE_GLOSSARY": str(self.glossary_path)}
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
         self._write_review(self.rows)
         candidates = [
             {
@@ -398,6 +406,182 @@ class SheetTests(unittest.TestCase):
                 )
             )
         self.assertEqual(context.exception.code, "DECISIONS_MISSING")
+
+
+    # --- 倒查 / corrections / glossary ------------------------------------
+
+    def _decide_payload(self, *, corrections=None, glossary=None, expect_exc=False):
+        path = self.run / "decisions.json"
+        payload = {
+            "schema": 1,
+            "version": "test",
+            "decisions": [],
+            "corrections": corrections or [],
+            "glossary": glossary or [],
+        }
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        args = SimpleNamespace(
+            run=str(self.run),
+            file=str(path),
+            dry_run=False,
+            reviewer=None,
+            json=False,
+        )
+        if expect_exc:
+            with self.assertRaises(CliError) as context:
+                review.cmd_decide(args)
+            return context.exception
+        return review.cmd_decide(args)
+
+    def test_sheet_includes_existing_main_and_decided(self) -> None:
+        _, payload = self._sheet()
+        by_key = {item["key"]: item for item in payload["existing"]}
+        # Decided row from this run.
+        self.assertEqual(by_key["block.done"]["origin"], "review")
+        self.assertEqual(by_key["block.done"]["decision"], "accepted")
+        # Shipped main file.
+        self.assertIn("block.minecraft.packed_ice", by_key)
+        self.assertEqual(by_key["block.minecraft.packed_ice"]["origin"], "main")
+        self.assertEqual(by_key["block.minecraft.packed_ice"]["value"], "商 品 冰")
+        self.assertEqual(payload["stats"]["existing_decided"], 3)
+        # Keys that exist only in an overlay are listed but read-only.
+        self.assertTrue(any(item["origin"] == "sfc" and item["locked"]
+                            for item in payload["existing"]))
+
+    def test_sheet_marks_glossary_violations(self) -> None:
+        # A glossary entry in the temp file applies to the shipped main file.
+        self.glossary_path.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "entries": [
+                        {
+                            "id": "packed-ice",
+                            "en_us": "Packed Ice",
+                            "zh_cn": "浮冰",
+                            "zh_meme": "商 品 冰",
+                            "status": "approved",
+                            "severity": "error",
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        rows = self.rows + [
+            _row(
+                "block.minecraft.packed_ice_bricks",
+                en_us="Packed Ice Bricks",
+                zh_cn="浮冰砖",
+                proposed="浮冰砖",
+                status="KEEP",
+            )
+        ]
+        self._write_review(rows)
+        _, payload = self._sheet()
+        by_key = {item["key"]: item for item in payload["rows"]}
+        hit = by_key["block.minecraft.packed_ice_bricks"]["glossary"][0]
+        self.assertEqual(hit["zh_meme"], "商 品 冰")
+        self.assertEqual(hit["fix"], "商 品 冰砖")
+
+    def test_decide_applies_correction_to_main_key(self) -> None:
+        code = self._decide_payload(
+            corrections=[
+                {
+                    "key": "block.minecraft.packed_ice",
+                    "action": "value",
+                    "value": "商 品 冰砖",
+                    "notes": "倒查测试",
+                    "expect": {
+                        "decision": "",
+                        "value": "商 品 冰",
+                        "zh_cn": "",
+                    },
+                }
+            ]
+        )
+        self.assertEqual(code, 0)
+        rows = {row["key"]: row for row in self._rows()}
+        row = rows["block.minecraft.packed_ice"]
+        self.assertEqual(row["decision"], "edited")
+        self.assertEqual(row["status"], "MODIFY")
+        self.assertEqual(row["final_zh_meme"], "商 品 冰砖")
+        self.assertIn("倒查修正", row["notes"])
+
+    def test_decide_correction_is_idempotent(self) -> None:
+        item = {
+            "key": "block.minecraft.packed_ice",
+            "action": "value",
+            "value": "商 品 冰砖",
+            "expect": {"decision": "", "value": "商 品 冰", "zh_cn": ""},
+        }
+        self.assertEqual(self._decide_payload(corrections=[item]), 0)
+        first = (self.run / "review.csv").read_bytes()
+        self.assertEqual(self._decide_payload(corrections=[item]), 0)
+        self.assertEqual((self.run / "review.csv").read_bytes(), first)
+
+    def test_decide_stale_correction_does_not_add_row(self) -> None:
+        before = len(self._rows())
+        code = self._decide_payload(
+            corrections=[
+                {
+                    "key": "block.minecraft.packed_ice",
+                    "action": "value",
+                    "value": "x",
+                    "expect": {"value": "旧值", "decision": ""},
+                }
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(len(self._rows()), before)
+
+    def test_decide_writes_glossary_drafts(self) -> None:
+        code = self._decide_payload(
+            glossary=[
+                {
+                    "en_us": "Blue Ice",
+                    "zh_cn": "蓝冰",
+                    "zh_meme": "滑 滑 冰",
+                    "notes": "测试草案",
+                }
+            ]
+        )
+        self.assertEqual(code, 0)
+        data = json.loads(self.glossary_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["entries"][0]["id"], "blue-ice")
+        self.assertEqual(data["entries"][0]["status"], "draft")
+        self.assertEqual(data["entries"][0]["en_us"], "Blue Ice")
+
+    def test_build_preserves_backcheck_rows(self) -> None:
+        (self.run / "diff.json").write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "target": "test",
+                    "new": [
+                        {"key": row["key"], "family": "block", "en_us": "X", "zh_cn": "官方"}
+                        for row in self.rows[:2]
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        self._decide_payload(
+            corrections=[
+                {
+                    "key": "block.minecraft.packed_ice",
+                    "action": "value",
+                    "value": "商 品 冰砖",
+                    "expect": {"decision": "", "value": "商 品 冰", "zh_cn": ""},
+                }
+            ]
+        )
+        rows, _ = review.build_review_rows(self.run)
+        keys = {row["key"] for row in rows}
+        self.assertIn("block.minecraft.packed_ice", keys)
+        self.assertIn("block.a1", keys)
 
 
 if __name__ == "__main__":

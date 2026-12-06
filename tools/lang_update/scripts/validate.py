@@ -16,6 +16,10 @@ import re
 from collections import Counter
 from typing import Any
 
+from glossary import check_values as glossary_check_values
+from glossary import load_glossary as load_glossary_data
+from glossary import approved_entries as glossary_approved
+
 from common import (
     ALLOWLIST,
     BLOCK_TERM_RULES,
@@ -393,12 +397,37 @@ def check_evidence(
 # Dataset-level checks
 # ---------------------------------------------------------------------------
 
+def check_glossary(
+    values: list[dict[str, Any]],
+    en_us: dict[str, str] | None,
+    glossary_entries: list[dict[str, Any]] | None,
+    findings: list[dict[str, Any]],
+) -> None:
+    """Flag values that drop a project-wide term (see ``glossary.py``)."""
+
+    if not glossary_entries:
+        return
+    for item in glossary_check_values(glossary_entries, values, en_us):
+        _finding(
+            findings,
+            str(item.get("key") or ""),
+            str(item.get("severity") or "ERROR"),
+            "GLOSSARY_TERM",
+            str(item.get("message") or ""),
+            expected=item.get("expected"),
+            actual=item.get("actual"),
+            evidence=[str(item.get("id") or "")],
+        )
+
+
 def validate_values(
     values: list[dict[str, Any]],
     zh_cn: dict[str, str],
     main: dict[str, str],
     *,
     known_keys: set[str],
+    en_us: dict[str, str] | None = None,
+    glossary_entries: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     term_evidence = build_term_evidence(main, zh_cn)
@@ -417,6 +446,7 @@ def validate_values(
         check_whitespace(key, value, official, findings)
         check_length(key, value, official, findings)
         check_terms(key, value, findings, term_evidence)
+    check_glossary(values, en_us, glossary_entries, findings)
     return findings
 
 
@@ -426,6 +456,8 @@ def check_candidate_dataset(
     zh_cn: dict[str, str],
     *,
     known_keys: set[str],
+    en_us: dict[str, str] | None = None,
+    glossary_entries: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     new_keys = [str(entry["key"]) for entry in diff.get("new", [])]
@@ -519,7 +551,16 @@ def check_candidate_dataset(
             )
         check_evidence(key, candidate, known_keys, findings)
 
-    findings.extend(validate_values(values, zh_cn, {}, known_keys=known_keys))
+    findings.extend(
+        validate_values(
+            values,
+            zh_cn,
+            {},
+            known_keys=known_keys,
+            en_us=en_us,
+            glossary_entries=glossary_entries,
+        )
+    )
     return findings
 
 
@@ -528,6 +569,8 @@ def check_main_corpus(
     zh_cn: dict[str, str],
     *,
     duplicates: list[str] | None = None,
+    en_us: dict[str, str] | None = None,
+    glossary_entries: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     for key in duplicates or []:
@@ -560,6 +603,12 @@ def check_main_corpus(
     for key, value in main.items():
         if key in zh_cn and isinstance(value, str):
             check_terms(key, value, findings, term_evidence)
+    check_glossary(
+        [{"key": key, "value": value} for key, value in main.items() if isinstance(value, str)],
+        en_us or {},
+        glossary_entries,
+        findings,
+    )
     return findings
 
 
@@ -599,6 +648,11 @@ def main() -> int:
     parser.add_argument(
         "--quiet", action="store_true", help="只打印一行摘要"
     )
+    parser.add_argument(
+        "--no-glossary",
+        action="store_true",
+        help="跳过 glossary.json 的术语约束（只用于诊断）",
+    )
     args = parser.parse_args()
 
     ensure_tool_dependencies()
@@ -609,6 +663,10 @@ def main() -> int:
     zh_cn = vanilla["zh_cn"]
     main_data = load_main()
     known_keys = set(main_data) | set(zh_cn)
+    en_us = vanilla.get("en_us") or {}
+    glossary_entries = (
+        [] if args.no_glossary else glossary_approved(load_glossary_data())
+    )
 
     if args.rework:
         from rework import validate_rework  # local import avoids cycles
@@ -624,7 +682,13 @@ def main() -> int:
             main_data = {str(k): str(v) for k, v in corpus.items()}
         except Exception:  # noqa: BLE001 - fall back to the already loaded dict
             pass
-        findings = check_main_corpus(main_data, zh_cn, duplicates=duplicates)
+        findings = check_main_corpus(
+            main_data,
+            zh_cn,
+            duplicates=duplicates,
+            en_us=en_us,
+            glossary_entries=glossary_entries,
+        )
         mode = "corpus"
     else:
         review_path = run_dir / "review.csv"
@@ -642,6 +706,8 @@ def main() -> int:
                 read_json(run_dir / "diff.json", default={}) or {},
                 zh_cn,
                 known_keys=known_keys,
+                en_us=en_us,
+                glossary_entries=glossary_entries,
             )
             mode = "candidates"
         elif review_path.exists():
@@ -658,7 +724,12 @@ def main() -> int:
                 if value:
                     values.append({"key": row["key"], "value": value})
             findings = validate_values(
-                values, zh_cn, main_data, known_keys=known_keys
+                values,
+                zh_cn,
+                main_data,
+                known_keys=known_keys,
+                en_us=en_us,
+                glossary_entries=glossary_entries,
             )
             candidates = read_candidates(run_dir / "candidates.jsonl")
             findings.extend(
@@ -667,6 +738,8 @@ def main() -> int:
                     read_json(run_dir / "diff.json", default={}) or {},
                     zh_cn,
                     known_keys=known_keys,
+                    en_us=en_us,
+                    glossary_entries=glossary_entries,
                 )
             )
             mode = "review"
@@ -684,6 +757,8 @@ def main() -> int:
                 read_json(run_dir / "diff.json", default={}) or {},
                 zh_cn,
                 known_keys=known_keys,
+                en_us=en_us,
+                glossary_entries=glossary_entries,
             )
             mode = "candidates"
 

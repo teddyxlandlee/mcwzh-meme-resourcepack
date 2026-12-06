@@ -43,6 +43,7 @@ from common import (
     write_json_atomic,
     write_text_atomic,
 )
+from glossary import approved_entries, load_glossary, overlay_mapping
 from validate import validate_values
 
 
@@ -69,6 +70,8 @@ def _validate_entries(
     *,
     run_dir: Path,
     force: bool,
+    en_us: dict[str, str] | None = None,
+    glossary_entries: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     entries = decisions.get("entries") or {}
     if not isinstance(entries, dict):
@@ -118,7 +121,12 @@ def _validate_entries(
         )
 
     findings = validate_values(
-        values, target_zh, main, known_keys=set(main) | set(target_zh)
+        values,
+        target_zh,
+        main,
+        known_keys=set(main) | set(target_zh),
+        en_us=en_us,
+        glossary_entries=glossary_entries,
     )
     validation_errors = [f for f in findings if f.get("severity") == "ERROR"]
     for finding in validation_errors:
@@ -159,6 +167,7 @@ def _rebuild_overlay(
     existing: dict[str, str],
     changed_keys: set[str],
     cleanup_legacy: bool,
+    glossary_map: dict[str, str] | None = None,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     overlay_key = f"{layer}_value"
     mapping = filters.get(layer, {})
@@ -188,7 +197,10 @@ def _rebuild_overlay(
             stats["explicit"] += 1
             target = explicit if explicit != main_value else None
         elif key in changed_keys:
-            derived = mapped_value(main_value, mapping)
+            # Glossary variants (sfc -> sfw fallback) apply before the generic
+            # word filters, so a pinned term wins over the blind mapping.
+            derived = mapped_value(main_value, glossary_map or {})
+            derived = mapped_value(derived, mapping)
             target = derived if derived != main_value else None
             if key in existing and existing[key] != main_value:
                 # Existing overlay was curated for the old value; it is stale.
@@ -341,9 +353,17 @@ def apply(
             )
     vanilla = ensure_vanilla(target, verbose=False)
     zh_cn = vanilla["zh_cn"]
+    en_us = vanilla.get("en_us") or {}
     old_main = load_main()
+    glossary_entries = approved_entries(load_glossary())
     validation = _validate_entries(
-        decisions, zh_cn, old_main, run_dir=run_dir, force=force
+        decisions,
+        zh_cn,
+        old_main,
+        run_dir=run_dir,
+        force=force,
+        en_us=en_us,
+        glossary_entries=glossary_entries,
     )
 
     new_main = dict(old_main)
@@ -366,6 +386,7 @@ def apply(
         existing=existing_sfc,
         changed_keys=changed_keys,
         cleanup_legacy=cleanup_legacy,
+        glossary_map=overlay_mapping(glossary_entries, "sfc"),
     )
     new_sfw, sfw_stats = _rebuild_overlay(
         "sfw",
@@ -376,6 +397,7 @@ def apply(
         existing=existing_sfw,
         changed_keys=changed_keys,
         cleanup_legacy=cleanup_legacy,
+        glossary_map=overlay_mapping(glossary_entries, "sfw"),
     )
 
     main_changed = new_main != old_main

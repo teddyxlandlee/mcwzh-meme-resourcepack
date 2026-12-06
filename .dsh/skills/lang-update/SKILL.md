@@ -28,7 +28,13 @@ python3 -c "import requests; print(requests.__version__)"
 | “先看差异” | `python scripts/run.py <version> --until diff` |
 | “还剩多少 / 先看哪族” | `python scripts/review.py summary` |
 | “只列还没处理的” | `python scripts/review.py list --pending-only` |
-| “用网页评审 / 生成决策单” | `python scripts/review.py sheet [--run runs/<version>] [--open]`（全部待决；建议先看排前面），让用户导出 `sheet-decisions-<version>.json` |
+| “用网页评审 / 生成决策单” | `python scripts/review.py sheet [--run runs/<version>] [--open]`（待决 + 既有文本 + 术语表；建议先看排前面），让用户导出 `sheet-decisions-<version>.json` |
+| “搜关键词并一键替换” | 让用户在 sheet 侧栏做（替换不会自动确认，要再点「确认选中的行」）；DSH 不要手改 CSV |
+| “倒查既有文本 / 以前就译错的” | 让用户用 sheet 的「既有文本」页，导出 `corrections`；`decide` 会追加主文件键或覆盖已裁决行 |
+| “术语表里有什么 / 查术语” | `python scripts/glossary.py list [--search ...] [--status draft] [--json]` |
+| “把这个词定为 X” | `python scripts/glossary.py add --en-us ... --zh-cn ... --zh-meme ... [--severity ...]`，然后让用户确认 |
+| “批准这些术语草案” | 先 `python scripts/glossary.py list --status draft`，等用户点头后 `glossary.py approve --id ... --by ...` |
+| “按术语表检查一遍” | `python scripts/glossary.py check --run runs/<v>` 和/或 `--corpus`（只读） |
 | “应用我导出的决策” | `python scripts/review.py decide --file <json>`（先 `--dry-run`；应用全部待决条目和备注；批量护栏只属于 `accept`；失败条目逐条报，不替用户改选择） |
 | “这条改成 X” | `python scripts/review.py set --key <k> --value <v> [--notes ...]` |
 | “这条和谁相关” | `python scripts/review.py related --key <k> [--old 旧] [--new 新] [--json]`（只读，按术语/关系跨族） |
@@ -52,6 +58,8 @@ python3 -c "import requests; print(requests.__version__)"
 - **按族接受**：只在用户明确说“接受某族”后跑 `accept --family`；默认只批 KEEP，MODIFY 需逐条或显式 `--include-modify`；护栏会拦下不该批的。
 - **写盘**：`apply --write`、`--until apply/ship`、`node preset_build.js` 必须先得到用户明确同意。
 - **术语回炉**：可起草 `rework.py --create` 的 old/new/keys，不能替用户 `--approve`。
+- **术语表**：可起草条目、跑 `check`、解释违约；`glossary.py approve` 是术语签字，必须用户明确同意。网页导出的术语只落 draft，`decide` 不会自动批准。
+- **倒查修正**：`decide` 的 `corrections` 会覆盖已裁决行或追加主文件键，只能应用用户导出的内容，不能替用户改值。
 - **不会自动传播**：改单条不会重算同族其他键；需要传播时显式用 `rework.py --scope term`（关系图，跨族）或 `--scope family`（命名空间桶，弱提示），不要声称已自动回炉。
 
 模型：
@@ -66,6 +74,7 @@ python3 -c "import requests; print(requests.__version__)"
 
 ## 硬规则
 
+- **术语先行**：用户说“术语必须统一 / 上次 AI 译错术语”时，先看 `tools/lang_update/glossary.json`，再跑 `glossary.py check --run`；需要改术语时给草案，不擅自 `approve`。
 - **不手写、不手改**：`review.csv`、`decisions.json`、`candidates.jsonl`、`zh_meme.json`、`lang_sfc/add.json`、`lang_sfw/add.json` 一律由脚本写。你要改就用脚本命令。
 - **不替用户裁决待决条目**：`REVIEW`、带风险 flag、自评偏低（仅提示）、带 `sfc`/`sfw` 覆盖的“建议先看”条目，你只能给建议 + 理由 + 证据键，等用户点头再 `set`。
 - **confidence 不是许可**：它是模型自报/启发式常量，未校准；不要用“置信度高”劝用户跳过复核。

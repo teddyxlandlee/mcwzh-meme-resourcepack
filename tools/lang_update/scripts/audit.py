@@ -47,6 +47,7 @@ from common import (
     write_json_atomic,
     write_text_atomic,
 )
+from glossary import approved_entries, load_glossary
 from validate import summarize, validate_values
 
 
@@ -214,7 +215,10 @@ def build_metrics(
 
 def audit(run_dir: Path, *, build: bool) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     target = version_from_run_dir(run_dir)
-    zh_cn = ensure_vanilla(target, verbose=False)["zh_cn"]
+    vanilla = ensure_vanilla(target, verbose=False)
+    zh_cn = vanilla["zh_cn"]
+    en_us = vanilla.get("en_us") or {}
+    glossary_entries = approved_entries(load_glossary())
     findings: list[dict[str, Any]] = []
 
     raw = read_text(MAIN_JSON) or ""
@@ -339,6 +343,8 @@ def audit(run_dir: Path, *, build: bool) -> tuple[list[dict[str, Any]], dict[str
             zh_cn,
             main,
             known_keys=set(main) | set(zh_cn),
+            en_us=en_us,
+            glossary_entries=glossary_entries,
         )
     except Exception:  # noqa: BLE001
         value_findings = []

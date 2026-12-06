@@ -25,38 +25,81 @@ body {
   font:15px/1.55 system-ui,-apple-system,"Segoe UI","Noto Sans SC",sans-serif;
 }
 header.top {
-  position:sticky; top:0; z-index:5; background:var(--bg);
-  border-bottom:1px solid var(--line); padding:12px 20px;
+  position:sticky; top:0; z-index:8; background:var(--bg);
+  border-bottom:1px solid var(--line); padding:10px 18px;
 }
 .bar {
-  max-width:1100px; margin:0 auto; display:flex; flex-wrap:wrap;
-  gap:10px 16px; align-items:center; justify-content:space-between;
+  max-width:1500px; margin:0 auto; display:flex; flex-wrap:wrap;
+  gap:8px 16px; align-items:center; justify-content:space-between;
 }
-.bar.filters { margin-top:10px; justify-content:flex-start; }
 #title { font-size:16px; }
 #sub { margin-left: 8px; }
 #sub, .muted, .hint { color:var(--muted); font-size:13px; }
-.stats { display:flex; flex-wrap:wrap; gap:14px; font-size:13px; color:var(--muted); }
+.stats { display:flex; flex-wrap:wrap; gap:12px; font-size:13px; color:var(--muted); }
 .stats b { color:var(--text); font-variant-numeric:tabular-nums; }
-main { max-width:1100px; margin:0 auto; padding:12px 20px 240px; }
-.hint { margin:0 0 10px; }
+.layout {
+  max-width:1500px; margin:0 auto; padding:12px 18px 200px;
+  display:grid; grid-template-columns:330px minmax(0,1fr); gap:16px; align-items:start;
+}
+@media (max-width:900px) {
+  .layout { grid-template-columns:1fr; }
+  aside.sidebar { position:static; max-height:none; }
+}
+aside.sidebar {
+  position:sticky; top:64px; max-height:calc(100vh - 80px); overflow:auto;
+  background:var(--card); border:1px solid var(--line); border-radius:12px;
+  padding:12px; display:flex; flex-direction:column; gap:10px;
+}
+main { min-width:0; }
 select, button, input[type=text], input[type=search] {
   font:inherit; color:var(--text); background:var(--card);
-  border:1px solid var(--line); border-radius:8px; padding:6px 10px;
+  border:1px solid var(--line); border-radius:8px; padding:6px 9px;
 }
+select, input[type=text], input[type=search] { width:100%; }
 button { cursor:pointer; font-size:13px; }
 button:hover { border-color:var(--accent); }
 button.primary { background:var(--accent); border-color:transparent; color:#fff; font-weight:600; }
 button.primary:hover { filter:brightness(1.06); }
 button:disabled { opacity:.5; cursor:not-allowed; }
-input[type=search] { min-width:240px; }
+.tabs { display:flex; gap:6px; }
+.tabs button {
+  flex:1; padding:6px 4px; font-size:13px; background:var(--bg);
+}
+.tabs button.active { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); font-weight:600; }
+.tabs b { font-variant-numeric:tabular-nums; }
+.pane { display:flex; flex-direction:column; gap:8px; }
+.pane label.check { display:flex; gap:6px; align-items:center; font-size:13px; color:var(--muted); }
+.pane label.check input { accent-color:var(--accent); }
+details.tool {
+  border:1px solid var(--line); border-radius:10px; padding:8px 10px;
+  background:var(--bg);
+}
+details.tool > summary { cursor:pointer; font-size:13px; font-weight:600; color:var(--accent); }
+details.tool[open] > summary { margin-bottom:8px; }
+.tool-fields { display:flex; flex-direction:column; gap:6px; }
+.tool-row { display:flex; gap:6px; flex-wrap:wrap; }
+.tool-row button { flex:1 1 auto; padding:5px 6px; font-size:12px; }
+.matches { display:flex; flex-direction:column; gap:4px; max-height:260px; overflow:auto; margin:6px 0; }
+.match {
+  display:grid; grid-template-columns:auto 1fr; gap:2px 6px; font-size:12px;
+  background:var(--card); border:1px solid var(--line); border-radius:8px; padding:5px 7px;
+}
+.match input { margin:2px 0 0; accent-color:var(--accent); }
+.match .mkey { font-family:var(--mono); overflow-wrap:anywhere; color:var(--muted); }
+.match .mtext { grid-column:2; overflow-wrap:anywhere; }
+.match .mold { color:var(--warn); text-decoration:line-through; }
+.match .mnew { color:var(--accent); font-weight:600; }
+.sel-actions { display:flex; gap:6px; flex-wrap:wrap; }
+.sel-actions button { flex:1 1 auto; }
 .row {
   background:var(--card); border:1px solid var(--line); border-radius:10px;
   padding:12px 14px; margin:10px 0;
 }
 .row.touched { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft); }
+.row.selected { border-color:var(--ok); box-shadow:0 0 0 2px var(--ok-soft); }
 .row.locked { opacity:.72; }
 .row-head { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.row-head input.rowsel { accent-color:var(--accent); }
 button.mini { padding:3px 9px; font-size:12px; }
 .help { margin:0 0 12px; font-size:13px; color:var(--muted); }
 .help summary { cursor:pointer; color:var(--accent); }
@@ -71,18 +114,27 @@ button.mini { padding:3px 9px; font-size:12px; }
 .badge { font-size:12px; padding:1px 8px; border-radius:999px; border:1px solid var(--line); }
 .badge.reason { background:var(--warn-soft); color:var(--warn); border-color:transparent; }
 .badge.locked { background:var(--danger-soft); color:var(--danger); border-color:transparent; }
+.badge.term { background:var(--danger-soft); color:var(--danger); border-color:transparent; }
+.badge.origin { background:var(--bg); color:var(--muted); }
+.badge.replaced { background:var(--warn-soft); color:var(--warn); border-color:transparent; }
 .badge.touched { display:none; background:var(--ok-soft); color:var(--ok); border-color:transparent; }
 .row.touched .badge.touched { display:inline-block; }
 .texts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:10px; }
 @media (max-width:760px) { .texts { grid-template-columns:1fr; } }
-.text { background:var(--bg); border-radius:8px; padding:8px 10px; min-height:52px; }
+.text { background:var(--bg); border-radius:8px; padding:8px 10px; min-height:50px; }
 .label { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); }
 .text p { margin:3px 0 0; overflow-wrap:anywhere; white-space:pre-wrap; }
 .text.cand p { color:var(--accent); font-weight:600; }
+.text.cur p { color:var(--warn); font-weight:600; }
 .meta { display:flex; flex-wrap:wrap; gap:6px 10px; margin-top:8px; font-size:12px; color:var(--muted); }
 .finding { border-radius:6px; padding:1px 7px; background:var(--bg); }
 .finding.sev-ERROR { background:var(--danger-soft); color:var(--danger); }
 .finding.sev-WARN { background:var(--warn-soft); color:var(--warn); }
+.gloss { margin-top:8px; border:1px dashed var(--danger); border-radius:8px; padding:8px 10px; background:var(--danger-soft); }
+.gloss .gtitle { font-size:12px; font-weight:700; color:var(--danger); }
+.gloss .gbody { font-size:13px; margin-top:3px; overflow-wrap:anywhere; }
+.gloss .gnotes { font-size:12px; color:var(--muted); margin-top:2px; }
+.gloss .gactions { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
 .related { margin-top:10px; padding-top:8px; border-top:1px dashed var(--line); }
 .related summary { cursor:pointer; color:var(--accent); font-size:13px; }
 .related-list { display:grid; gap:6px; margin-top:8px; }
@@ -112,20 +164,30 @@ button.mini { padding:3px 9px; font-size:12px; }
 input.custom { display:none; flex:1 1 260px; min-width:200px; font-family:var(--mono); font-size:13px; }
 input.custom.active { display:inline-block; }
 input.notes { flex:1 1 100%; min-width:200px; font-size:13px; }
+input.overlay { flex:1 1 180px; min-width:140px; font-size:13px; }
 .note { margin:8px 0 0; font-size:13px; color:var(--warn); }
-.empty { color:var(--muted); text-align:center; padding:48px 0; }
+.empty { color:var(--muted); text-align:center; padding:40px 0; }
+.more { display:flex; justify-content:center; margin:12px 0 0; }
+.gcard { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin:8px 0; }
+.gcard .ghead { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.gcard .gmain { font-size:15px; margin-top:6px; overflow-wrap:anywhere; }
+.gcard .gside { display:flex; flex-wrap:wrap; gap:8px; font-size:12px; color:var(--muted); margin-top:4px; }
+.gcard .gnotes { font-size:13px; margin-top:4px; }
+.gform { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+@media (max-width:560px) { .gform { grid-template-columns:1fr; } }
+.gform .wide { grid-column:1 / -1; }
 footer.foot {
-  position:fixed; left:0; right:0; bottom:0; z-index:6;
-  background:var(--card); border-top:1px solid var(--line); padding:10px 20px;
+  position:fixed; left:0; right:0; bottom:0; z-index:9;
+  background:var(--card); border-top:1px solid var(--line); padding:10px 18px;
   box-shadow:0 -6px 18px rgba(0,0,0,.06);
 }
 .foot .inner {
-  max-width:1100px; margin:0 auto; display:flex; flex-wrap:wrap;
+  max-width:1500px; margin:0 auto; display:flex; flex-wrap:wrap;
   gap:10px; align-items:center; justify-content:space-between;
 }
 .bulk, .export { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
 .msg { font-size:13px; color:var(--warn); }
-.result { display:none; max-width:1100px; margin:10px auto 0; font-size:13px; }
+.result { display:none; max-width:1500px; margin:10px auto 0; font-size:13px; }
 .result.show { display:block; }
 .cmdcopy { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:6px; }
 code.cmd {
@@ -141,44 +203,85 @@ code.cmd {
     <div class="stats">
       <span>待决 <b id="stat-open">0</b></span>
       <span>建议先看 <b id="stat-hint">0</b></span>
-      <span title="改过任意字段，或点过该行的「确认」">已确认 <b id="stat-touched">0</b></span>
-      <span title="还没动过、也没点过确认；导出时会提醒">未确认 <b id="stat-untouched">0</b></span>
+      <span>已确认 <b id="stat-touched">0</b></span>
+      <span>未确认 <b id="stat-untouched">0</b></span>
+      <span>术语违约 <b id="stat-glossary">0</b></span>
       <span>回炉 <b id="stat-locked">0</b></span>
     </div>
   </div>
-  <div class="bar filters">
-    <label class="muted" for="family">族</label>
-    <select id="family"><option value="">全部</option></select>
-    <input id="search" type="search" placeholder="搜索 key / 英文 / 中文">
-    <label class="muted"><input id="only-hint" type="checkbox"> 只看建议先看</label>
-    <label class="muted"><input id="hide-touched" type="checkbox"> 隐藏已确认</label>
-    <span class="muted">显示 <b id="shown">0</b> 条</span>
-  </div>
 </header>
-<main>
-  <p class="hint">所有未决条目都在这里，按建议预选（有候选选候选，否则官方）。
-  「建议先看」的条目排在最前，但不影响你改任何一条。</p>
-  <details class="help">
-    <summary>怎么用（点开）</summary>
-    <ul>
-      <li><b>官方</b>：沿用官方 zh_cn（KEEP）。<b>候选</b>：用模型候选（MODIFY）。<b>自定义</b>：用你输入的译文覆盖。<b>拒绝</b>：不写入主文件，备注写进 feedback。</li>
-      <li><b>备注</b>：非拒绝写入 notes；拒绝写入 feedback，都是可选。</li>
-      <li><b>已确认</b>：改过任意选项/备注，或点过「确认」。没动过的行导出时会再问一次。每行有「撤销」可恢复为建议值。</li>
-      <li><b>导出范围</b>：默认全部待决；勾选「只导出当前筛选」后，族/搜索/「只看建议先看」之外的行不会写入。筛选项本身不改变已做的选择。</li>
-      <li><b>confidence</b>：模型自评，未校准，只作排序/参考，不是质量保证。</li>
-      <li><b>相关键</b>：按术语/关系找出的跨族键；<b>勾选</b>只是决定它是否写入导出的术语修订草案，不影响本表对当前条目的决定。</li>
-      <li><b>导出决策 JSON</b> 后运行 <code>python3 scripts/review.py decide --file ...</code>。</li>
-    </ul>
-  </details>
-  <div id="rows"></div>
-</main>
+
+<div class="layout">
+  <aside class="sidebar">
+    <nav class="tabs">
+      <button type="button" id="tab-pending" class="active">待决 <b id="cnt-pending">0</b></button>
+      <button type="button" id="tab-existing">既有文本 <b id="cnt-existing">0</b></button>
+      <button type="button" id="tab-glossary">术语表 <b id="cnt-glossary">0</b></button>
+    </nav>
+
+    <div class="pane" id="filters">
+      <select id="family"><option value="">全部族</option></select>
+      <input id="search" type="search" placeholder="搜索 key / 英文 / 中文 / 当前值">
+      <label class="check"><input id="only-hint" type="checkbox"> 只看建议先看</label>
+      <label class="check"><input id="only-glossary" type="checkbox"> 只看术语违约</label>
+      <label class="check"><input id="hide-touched" type="checkbox"> 隐藏已确认</label>
+      <div class="muted">显示 <b id="shown">0</b> / 当前页 <b id="scope-count">0</b> 条</div>
+    </div>
+
+    <details class="tool" id="replace-tool" open>
+      <summary>查找替换（不自动确认）</summary>
+      <div class="tool-fields">
+        <input id="find" type="text" placeholder="查找，如 浮冰">
+        <input id="replace" type="text" placeholder="替换为，如 商 品 冰">
+        <div class="tool-row">
+          <button type="button" id="match-all">全选匹配</button>
+          <button type="button" id="match-none">全不选</button>
+        </div>
+        <p class="muted" id="match-count" style="margin:0">0 处匹配</p>
+        <div class="matches" id="matches"></div>
+        <button type="button" id="apply-replace" class="primary">替换勾选的条目（不确认）</button>
+      </div>
+    </details>
+
+    <div class="pane">
+      <div class="sel-actions">
+        <button type="button" id="select-all">全选当前</button>
+        <button type="button" id="select-none">全不选</button>
+      </div>
+      <button type="button" id="confirm-selected">确认选中的行</button>
+    </div>
+  </aside>
+
+  <main>
+    <p class="hint" id="hint-text">所有未决条目都在这里，按建议预选（有候选选候选，否则官方）。
+    「建议先看」的条目排在最前，但不影响你改任何一条。</p>
+    <details class="help">
+      <summary>怎么用（点开）</summary>
+      <ul>
+        <li><b>待决</b>：官方 = 沿用 zh_cn（KEEP）；候选 = 模型候选（MODIFY）；自定义 = 你的译文；拒绝 = 不写入主文件。</li>
+        <li><b>既有文本</b>：本 run 已裁决的行 + 主文件 zh_meme.json + sfc/sfw 覆盖层。用来倒查以前就译错、这次没改的术语；勾选后「确认」的修正会写回 review.csv。</li>
+        <li><b>查找替换</b>：在译文里查找关键词，勾选要改的行后一键替换。替换<b>不会</b>自动确认；替换后行会被勾选，点「确认选中的行」才写入已确认。</li>
+        <li><b>术语表</b>：approved 条目会进入下一次 generate 的提示词，并作为校验约束。网页里新建的条目先导出成 draft，用 <code>glossary.py approve</code> 批准。</li>
+        <li><b>备注</b>：非拒绝写入 notes；拒绝写入 feedback；既有文本修正写入 notes。</li>
+        <li><b>导出范围</b>：默认全部待决 + 你改过的既有文本；勾选「只导出当前筛选」后按族/搜索收窄。</li>
+        <li><b>confidence</b>：模型自评，未校准，只作排序/参考，不是质量保证。</li>
+        <li><b>相关键</b>：按术语/关系找出的跨族键；勾选只决定是否写入导出的术语修订草案。</li>
+      </ul>
+    </details>
+    <div id="rows"></div>
+    <div id="more" class="more"></div>
+  </main>
+</div>
+
 <footer class="foot">
   <div class="inner">
     <div class="bulk">
-      <button id="bulk-keep">当前筛选全用官方</button>
-      <button id="bulk-candidate">当前筛选全用候选</button>
-      <button id="bulk-confirm" title="把当前筛选里已选动作的行标为已确认">当前筛选全部确认</button>
-      <button id="reset" title="所有行恢复建议值并清除备注">全部恢复建议</button>
+      <span id="bulk-pending" class="bulk">
+        <button id="bulk-keep">当前筛选全用官方</button>
+        <button id="bulk-candidate">当前筛选全用候选</button>
+        <button id="bulk-confirm" title="把当前筛选里已选动作的行标为已确认">当前筛选全部确认</button>
+        <button id="reset" title="所有行恢复建议值并清除备注">全部恢复建议</button>
+      </span>
       <label class="muted"><input id="only-touched" type="checkbox"> 只导出我确认过的</label>
       <label class="muted"><input id="only-filtered" type="checkbox"> 只导出当前筛选</label>
     </div>
@@ -197,10 +300,22 @@ code.cmd {
 (function () {
   'use strict';
   var payload = JSON.parse(document.getElementById('sheet-data').textContent);
-  var rows = payload.rows || [];
+  var pendingRows = payload.rows || [];
+  var existingRows = payload.existing || [];
+  var glossaryEntries = payload.glossary || [];
+  var stats = payload.stats || {};
+  var families = stats.families || {};
   var state = new Map();
+  var existingState = new Map();
+  var drafts = [];
+  var glossaryForm = {
+    en_us: '', zh_cn: '', zh_meme: '', sfw: '', sfc: '', notes: '', severity: 'error'
+  };
+  var tab = 'pending';
   var dirty = false;
   var exported = false;
+  var selectedMatches = new Map();
+  var limits = { pending: 100000, existing: 80, glossary: 300 };
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -209,33 +324,81 @@ code.cmd {
     if (text !== undefined && text !== null) node.textContent = String(text);
     return node;
   }
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function truncate(text, width) {
+    text = String(text || '');
+    return text.length > width ? text.slice(0, width - 1) + '…' : text;
+  }
+  function originLabel(row) {
+    if (row.origin === 'review') return '本 run 已裁决';
+    if (row.origin === 'sfc') return '覆盖层 sfc';
+    if (row.origin === 'sfw') return '覆盖层 sfw';
+    return '主文件';
+  }
+  function effectivePendingValue(row) {
+    var st = state.get(row.key);
+    if (!st) return row.proposed || row.zh_cn || '';
+    if (st.action === 'custom') return st.value || '';
+    if (st.action === 'keep') return row.zh_cn || '';
+    if (st.action === 'candidate') return row.proposed || '';
+    return row.proposed || row.zh_cn || '';
+  }
+  function effectiveExistingValue(row) {
+    var st = existingState.get(row.key);
+    if (!st) return row.value || row.current || '';
+    if (st.action === 'keep') return row.zh_cn || st.value || '';
+    return st.value || row.current || '';
+  }
+  function currentValueOf(row) {
+    return tab === 'existing' ? effectiveExistingValue(row) : effectivePendingValue(row);
+  }
 
-  rows.forEach(function (row) {
+  pendingRows.forEach(function (row) {
     state.set(row.key, {
       action: row.suggestion ? row.suggestion.action : null,
       value: '',
       notes: '',
       touched: false,
+      replaced: false,
+      selected: false,
       locked: !!row.locked
+    });
+  });
+  existingRows.forEach(function (row) {
+    var initial = row.value || row.current || '';
+    existingState.set(row.key, {
+      action: '',
+      value: initial,
+      notes: '',
+      touched: false,
+      replaced: false,
+      selected: false,
+      locked: !!row.locked,
+      sfc: row.sfc || '',
+      sfw: row.sfw || '',
+      baseValue: initial,
+      sfcEdited: false,
+      sfwEdited: false
     });
   });
 
   document.title = '语言评审 · ' + payload.version;
   $('title').textContent = '语言评审 · ' + payload.version;
-  $('sub').textContent = payload.run + ' · 待决 ' + payload.stats.open + ' 条' +
-    '（建议先看 ' + (payload.stats.hint || 0) + '）' +
+  $('sub').textContent = payload.run + ' · 待决 ' + stats.open + ' 条' +
+    '（建议先看 ' + (stats.hint || 0) + '）' +
     ' · 生成于 ' + payload.generated_at;
 
   var famSelect = $('family');
-  Object.keys(payload.stats.families).sort().forEach(function (fam) {
-    var option = el('option', null, fam + '（' + payload.stats.families[fam] + '）');
+  var familyCounts = {};
+  Object.keys(families).forEach(function (fam) { familyCounts[fam] = families[fam]; });
+  existingRows.forEach(function (row) {
+    familyCounts[row.family] = (familyCounts[row.family] || 0) + 1;
+  });
+  Object.keys(familyCounts).sort().forEach(function (fam) {
+    var option = el('option', null, fam + '（' + familyCounts[fam] + '）');
     option.value = fam;
     famSelect.appendChild(option);
   });
-
-  function expectOf(row) {
-    return { decision: row.decision, proposed: row.proposed, zh_cn: row.zh_cn };
-  }
 
   function reasonText(reason) {
     if (reason === 'REVIEW') return '模型要求复核';
@@ -244,15 +407,73 @@ code.cmd {
     if (reason === '风险 flag') return '风险标记';
     if (reason === '格式 flag') return '格式敏感';
     if (reason === '证据不足') return '证据不足';
+    if (reason === '术语') return '术语违约';
     if (reason === '已回炉') return '已回炉（只读）';
     if (reason.indexOf('校验 ') === 0) return '校验：' + reason.slice(3);
     return reason;
   }
 
-  function textBlock(label, text) {
-    var box = el('div', 'text');
+  function textBlock(label, text, extraClass) {
+    var box = el('div', 'text' + (extraClass ? ' ' + extraClass : ''));
     box.appendChild(el('span', 'label', label));
     box.appendChild(el('p', null, text || '—'));
+    return box;
+  }
+
+  function glossaryBox(row, st) {
+    if (!row.glossary || !row.glossary.length) return null;
+    var box = el('div', 'gloss');
+    box.appendChild(el('div', 'gtitle', '术语违约 ' + row.glossary.length + ' 条'));
+    row.glossary.forEach(function (hit) {
+      box.appendChild(el('div', 'gbody',
+        (hit.severity || 'ERROR') + '：' + hit.en_us + ' → ' + hit.zh_meme));
+      if (hit.notes) box.appendChild(el('div', 'gnotes', hit.notes));
+      var actions = el('div', 'gactions');
+      if (hit.fix && !st.locked) {
+        var fixBtn = el('button', 'mini', '套用术语');
+        fixBtn.type = 'button';
+        fixBtn.addEventListener('click', function () {
+          if (tab === 'existing') {
+            st.action = 'value';
+            st.value = hit.fix;
+            st.replaced = true;
+            st.touched = false;
+            st.selected = true;
+          } else {
+            st.action = 'custom';
+            st.value = hit.fix;
+            st.replaced = true;
+            st.touched = false;
+            st.selected = true;
+          }
+          dirty = true;
+          render();
+          flash('已套用术语，尚未确认；点「确认选中的行」');
+        });
+        actions.appendChild(fixBtn);
+      }
+      var draftBtn = el('button', 'mini', '存为术语');
+      draftBtn.type = 'button';
+      draftBtn.addEventListener('click', function () {
+        startDraft(row, hit);
+      });
+      actions.appendChild(draftBtn);
+      box.appendChild(actions);
+    });
+    return box;
+  }
+
+  function rowCheckbox(st, rerender) {
+    var box = el('input', 'rowsel');
+    box.type = 'checkbox';
+    box.checked = !!st.selected;
+    box.title = '选中后可批量确认';
+    box.addEventListener('change', function () {
+      st.selected = box.checked;
+      var card = box.closest('.row');
+      if (card) card.classList.toggle('selected', !!st.selected);
+      updateCounts();
+    });
     return box;
   }
 
@@ -359,16 +580,24 @@ code.cmd {
   }
 
   function makeCard(row, index, st) {
-    var card = el('article', 'row' + (st.locked ? ' locked' : '') + (st.touched ? ' touched' : ''));
+    var card = el('article', 'row' +
+      (st.locked ? ' locked' : '') +
+      (st.touched ? ' touched' : '') +
+      (st.selected ? ' selected' : ''));
     card.id = 'row-' + index;
 
     var head = el('div', 'row-head');
-    head.appendChild(el('span', 'seq', String(index + 1).padStart(2, '0')));
+    head.appendChild(rowCheckbox(st));
+    head.appendChild(el('span', 'seq', pad(index + 1)));
     head.appendChild(el('span', 'fam', row.family));
     head.appendChild(el('span', 'key', row.key));
     if (row.reason) head.appendChild(el('span', 'badge reason', reasonText(row.reason)));
+    if (st.replaced) head.appendChild(el('span', 'badge replaced', '替换·待确认'));
     var touchedBadge = el('span', 'badge touched', '已确认');
     head.appendChild(touchedBadge);
+    if (row.glossary && row.glossary.length) {
+      head.appendChild(el('span', 'badge term', '术语 ' + row.glossary.length));
+    }
     if (st.locked) head.appendChild(el('span', 'badge locked', '只读'));
     card.appendChild(head);
 
@@ -392,6 +621,9 @@ code.cmd {
     });
     if (meta.childNodes.length) card.appendChild(meta);
 
+    var gl = glossaryBox(row, st);
+    if (gl) card.appendChild(gl);
+
     var related = makeRelated(row);
     if (related) card.appendChild(related);
 
@@ -406,6 +638,7 @@ code.cmd {
 
     function sync() {
       card.classList.toggle('touched', st.touched);
+      card.classList.toggle('selected', !!st.selected);
       touchedBadge.hidden = !st.touched;
       custom.classList.toggle('active', st.action === 'custom');
       custom.disabled = st.action !== 'custom';
@@ -434,6 +667,7 @@ code.cmd {
       input.addEventListener('change', function () {
         st.action = spec[0];
         st.touched = true;
+        st.replaced = false;
         dirty = true;
         if (spec[0] === 'custom' && !st.value) st.value = row.proposed || row.zh_cn || '';
         custom.value = st.value;
@@ -452,6 +686,7 @@ code.cmd {
     custom.addEventListener('input', function () {
       st.value = custom.value;
       st.touched = true;
+      st.replaced = false;
       dirty = true;
       sync();
     });
@@ -477,6 +712,7 @@ code.cmd {
         return;
       }
       st.touched = true;
+      st.replaced = false;
       dirty = true;
       sync();
       updateCounts();
@@ -489,6 +725,8 @@ code.cmd {
       st.value = '';
       st.notes = '';
       st.touched = false;
+      st.replaced = false;
+      st.selected = false;
       dirty = true;
       render();
     });
@@ -500,13 +738,175 @@ code.cmd {
     return card;
   }
 
+  function makeExistingCard(row, index, st) {
+    var card = el('article', 'row' +
+      (st.locked ? ' locked' : '') +
+      (st.touched ? ' touched' : '') +
+      (st.selected ? ' selected' : ''));
+    var head = el('div', 'row-head');
+    head.appendChild(rowCheckbox(st));
+    head.appendChild(el('span', 'seq', pad(index + 1)));
+    head.appendChild(el('span', 'fam', row.family));
+    head.appendChild(el('span', 'key', row.key));
+    head.appendChild(el('span', 'badge origin', originLabel(row)));
+    if (row.decision) head.appendChild(el('span', 'badge', '已裁决：' + row.decision));
+    if (st.replaced) head.appendChild(el('span', 'badge replaced', '替换·待确认'));
+    var touchedBadge = el('span', 'badge touched', '已确认');
+    head.appendChild(touchedBadge);
+    if (row.glossary && row.glossary.length) {
+      head.appendChild(el('span', 'badge term', '术语 ' + row.glossary.length));
+    }
+    if (st.locked) head.appendChild(el('span', 'badge locked', '覆盖层只读'));
+    card.appendChild(head);
+
+    var texts = el('div', 'texts');
+    texts.appendChild(textBlock('EN', row.en_us));
+    texts.appendChild(textBlock('官方 zh_cn', row.zh_cn));
+    var valueLabel = row.origin === 'sfc' || row.origin === 'sfw'
+      ? '覆盖层值'
+      : (row.has_main ? '当前译文' : '本 run 裁决值');
+    texts.appendChild(textBlock(valueLabel, row.value !== row.current
+      ? row.value + '（原 ' + (row.current || '—') + '）'
+      : (row.current || row.value), 'cur'));
+    card.appendChild(texts);
+
+    var meta = el('div', 'meta');
+    if (row.sfc) meta.appendChild(el('span', null, 'sfc 覆盖：' + row.sfc));
+    if (row.sfw) meta.appendChild(el('span', null, 'sfw 覆盖：' + row.sfw));
+    if (row.notes) meta.appendChild(el('span', null, row.notes));
+    if (meta.childNodes.length) card.appendChild(meta);
+
+    var gl = glossaryBox(row, st);
+    if (gl) card.appendChild(gl);
+
+    if (st.locked) return card;
+
+    var controls = el('div', 'controls');
+    var valueInput = el('input', 'custom active');
+    valueInput.type = 'text';
+    valueInput.placeholder = '修正后的译文';
+    valueInput.value = st.action === 'keep' ? (row.zh_cn || '') : st.value;
+    valueInput.addEventListener('input', function () {
+      st.action = 'value';
+      st.value = valueInput.value;
+      st.touched = true;
+      st.replaced = false;
+      dirty = true;
+      card.classList.add('touched');
+      touchedBadge.hidden = false;
+      updateCounts();
+    });
+    controls.appendChild(valueInput);
+
+    var keepBtn = el('button', 'mini', '回到官方');
+    keepBtn.type = 'button';
+    keepBtn.disabled = !row.zh_cn;
+    keepBtn.title = '把这条恢复成官方 zh_cn（KEEP）';
+    keepBtn.addEventListener('click', function () {
+      st.action = 'keep';
+      st.value = row.zh_cn || '';
+      st.touched = true;
+      st.replaced = false;
+      dirty = true;
+      render();
+    });
+    var undoBtn = el('button', 'mini', '撤销');
+    undoBtn.type = 'button';
+    undoBtn.title = '恢复为当前值并清除改动';
+    undoBtn.addEventListener('click', function () {
+      st.action = '';
+      st.value = st.baseValue;
+      st.notes = '';
+      st.touched = false;
+      st.replaced = false;
+      st.selected = false;
+      st.sfc = row.sfc || '';
+      st.sfw = row.sfw || '';
+      st.sfcEdited = false;
+      st.sfwEdited = false;
+      dirty = true;
+      render();
+    });
+    controls.appendChild(keepBtn);
+    controls.appendChild(undoBtn);
+
+    var sfcInput = el('input', 'overlay');
+    sfcInput.type = 'text';
+    sfcInput.placeholder = 'sfc 覆盖（留空表示不改）';
+    sfcInput.value = st.sfc;
+    sfcInput.addEventListener('input', function () {
+      st.sfc = sfcInput.value;
+      st.sfcEdited = true;
+      st.touched = true;
+      dirty = true;
+    });
+    controls.appendChild(sfcInput);
+
+    var sfwInput = el('input', 'overlay');
+    sfwInput.type = 'text';
+    sfwInput.placeholder = 'sfw 覆盖（留空表示不改）';
+    sfwInput.value = st.sfw;
+    sfwInput.addEventListener('input', function () {
+      st.sfw = sfwInput.value;
+      st.sfwEdited = true;
+      st.touched = true;
+      dirty = true;
+    });
+    controls.appendChild(sfwInput);
+
+    var notes = el('input', 'notes');
+    notes.type = 'text';
+    notes.placeholder = '修正理由（写入 notes，可选）';
+    notes.value = st.notes;
+    notes.addEventListener('input', function () {
+      st.notes = notes.value;
+      st.touched = true;
+      dirty = true;
+    });
+    controls.appendChild(notes);
+
+    var confirmBtn = el('button', 'mini', '确认');
+    confirmBtn.type = 'button';
+    confirmBtn.title = '确认这条修正会写入 review.csv';
+    confirmBtn.addEventListener('click', function () {
+      st.touched = true;
+      st.replaced = false;
+      dirty = true;
+      card.classList.add('touched');
+      touchedBadge.hidden = false;
+      updateCounts();
+    });
+    controls.appendChild(confirmBtn);
+
+    var draftBtn = el('button', 'mini', '存为术语');
+    draftBtn.type = 'button';
+    draftBtn.addEventListener('click', function () {
+      startDraft(row, null);
+    });
+    controls.appendChild(draftBtn);
+    card.appendChild(controls);
+    return card;
+  }
+
   function inFilter(row) {
     var family = famSelect.value;
     if (family && row.family !== family) return false;
-    if ($('only-hint').checked && !row.reason) return false;
+    if (tab === 'pending') {
+      if ($('only-hint').checked && !row.reason) return false;
+      if ($('only-glossary').checked && !(row.glossary && row.glossary.length)) return false;
+    } else if (tab === 'existing') {
+      if ($('only-glossary').checked && !(row.glossary && row.glossary.length)) return false;
+    } else {
+      if ($('only-glossary').checked) return false;
+    }
     var query = $('search').value.trim().toLowerCase();
     if (query) {
-      var haystack = (row.key + ' ' + row.en_us + ' ' + row.zh_cn + ' ' + row.proposed).toLowerCase();
+      var st = tab === 'existing' ? existingState.get(row.key) : state.get(row.key);
+      var haystack = [
+        row.key, row.en_us, row.zh_cn, row.proposed, row.value, row.current,
+        row.notes, row.origin,
+        st && st.value, st && st.notes
+      ].join(' ').toLowerCase();
       if (haystack.indexOf(query) === -1) return false;
     }
     return true;
@@ -514,48 +914,386 @@ code.cmd {
 
   function matches(row) {
     if (!inFilter(row)) return false;
-    if ($('hide-touched').checked && state.get(row.key).touched) return false;
+    if (tab === 'glossary') return true;
+    var st = tab === 'existing' ? existingState.get(row.key) : state.get(row.key);
+    if ($('hide-touched').checked && st && st.touched) return false;
     return true;
   }
 
+  function activeRows() {
+    return tab === 'existing' ? existingRows : (tab === 'pending' ? pendingRows : []);
+  }
+
+  function filteredRows() {
+    return activeRows().filter(matches);
+  }
+
   function updateCounts() {
-    var editable = 0, touched = 0, locked = 0, hint = 0;
-    rows.forEach(function (row) {
+    var editable = 0, touched = 0, locked = 0, hint = 0, glossaryHits = 0;
+    pendingRows.forEach(function (row) {
       var st = state.get(row.key);
       if (st.locked) { locked += 1; return; }
       editable += 1;
       if (st.touched) touched += 1;
       if (row.reason) hint += 1;
+      if (row.glossary && row.glossary.length) glossaryHits += row.glossary.length;
+    });
+    existingRows.forEach(function (row) {
+      if (row.glossary && row.glossary.length) glossaryHits += row.glossary.length;
     });
     $('stat-open').textContent = editable + locked;
     $('stat-hint').textContent = hint;
     $('stat-touched').textContent = touched;
     $('stat-untouched').textContent = editable - touched;
+    $('stat-glossary').textContent = glossaryHits;
     $('stat-locked').textContent = locked;
+    $('cnt-pending').textContent = pendingRows.filter(function (row) {
+      return (row.decision || 'pending') === 'pending' || row.decision === 'rework';
+    }).length;
+    $('cnt-existing').textContent = existingRows.length;
+    $('cnt-glossary').textContent = glossaryEntries.length + drafts.length;
+    var scope = filteredRows().length;
+    $('scope-count').textContent = scope;
+    $('bulk-pending').style.display = tab === 'pending' ? '' : 'none';
   }
 
-  function render() {
+  function glossaryReplaceButton(entry) {
+    var box = el('div', 'gactions');
+    var button = el('button', 'mini', '填入替换（当前版本）');
+    button.type = 'button';
+    button.title = '把官方译法填进查找、把统一译法填进替换，回到待决页时手动确认';
+    button.addEventListener('click', function () {
+      var find = entry.zh_cn || entry.en_us || '';
+      $('find').value = find;
+      $('replace').value = entry.zh_meme || '';
+      switchTab('pending');
+    });
+    box.appendChild(button);
+    return box;
+  }
+
+  function renderGlossary() {
     var fragment = document.createDocumentFragment();
+    var query = $('search').value.trim().toLowerCase();
     var shown = 0;
-    rows.forEach(function (row, index) {
-      if (!matches(row)) return;
-      fragment.appendChild(makeCard(row, index, state.get(row.key)));
+    function interested(text) {
+      return !query || String(text || '').toLowerCase().indexOf(query) !== -1;
+    }
+    var form = el('div', 'gcard');
+    form.appendChild(el('div', 'ghead', '新建术语（导出后落 draft）'));
+    var grid = el('div', 'gform');
+    [['en_us', 'en_us（英文术语，必填）'], ['zh_cn', '官方 zh_cn'], ['zh_meme', 'zh_meme（统一译法，必填）'],
+     ['sfw', 'sfw 变体（可选）'], ['sfc', 'sfc 变体（可选）'], ['notes', '备注 / 适用范围']].forEach(function (spec) {
+      var input = el('input');
+      input.type = 'text';
+      input.placeholder = spec[1];
+      input.value = glossaryForm[spec[0]] || '';
+      if (spec[0] === 'notes') input.className = 'wide';
+      input.addEventListener('input', function () {
+        glossaryForm[spec[0]] = input.value;
+      });
+      grid.appendChild(input);
+    });
+    var severity = el('select');
+    ['error', 'warn', 'info'].forEach(function (level) {
+      var option = el('option', null, 'severity: ' + level);
+      option.value = level;
+      severity.appendChild(option);
+    });
+    severity.value = glossaryForm.severity || 'error';
+    severity.addEventListener('change', function () {
+      glossaryForm.severity = severity.value;
+    });
+    grid.appendChild(severity);
+    form.appendChild(grid);
+    var actions = el('div', 'gactions');
+    var addBtn = el('button', 'primary', '加入术语草案');
+    addBtn.type = 'button';
+    addBtn.addEventListener('click', function () {
+      var enUs = (glossaryForm.en_us || '').trim();
+      var zhMeme = (glossaryForm.zh_meme || '').trim();
+      if (!enUs || !zhMeme) { flash('en_us 和 zh_meme 必填'); return; }
+      drafts.push({
+        en_us: enUs,
+        zh_cn: (glossaryForm.zh_cn || '').trim(),
+        zh_meme: zhMeme,
+        sfw: (glossaryForm.sfw || '').trim() || null,
+        sfc: (glossaryForm.sfc || '').trim() || null,
+        notes: (glossaryForm.notes || '').trim(),
+        severity: glossaryForm.severity || 'error',
+        source: 'sheet'
+      });
+      glossaryForm = {
+        en_us: '', zh_cn: '', zh_meme: '', sfw: '', sfc: '', notes: '', severity: 'error'
+      };
+      dirty = true;
+      render();
+      flash('已加入术语草案；导出后由 glossary.py import/approve 落盘');
+    });
+    var clearBtn = el('button', null, '清空');
+    clearBtn.type = 'button';
+    clearBtn.addEventListener('click', function () {
+      glossaryForm = {
+        en_us: '', zh_cn: '', zh_meme: '', sfw: '', sfc: '', notes: '', severity: 'error'
+      };
+      render();
+    });
+    actions.appendChild(addBtn);
+    actions.appendChild(clearBtn);
+    form.appendChild(actions);
+    fragment.appendChild(form);
+    shown += 1;
+
+    if (drafts.length) {
+      fragment.appendChild(el('div', 'ghead', '待导出草案 ' + drafts.length + ' 条'));
+      drafts.forEach(function (draft, index) {
+        if (!interested([draft.en_us, draft.zh_cn, draft.zh_meme, draft.notes].join(' '))) return;
+        var card = el('div', 'gcard');
+        var head = el('div', 'ghead');
+        head.appendChild(el('span', 'badge origin', 'draft'));
+        head.appendChild(el('code', 'key', draft.en_us));
+        var remove = el('button', 'mini', '移除');
+        remove.type = 'button';
+        remove.addEventListener('click', function () {
+          drafts.splice(index, 1);
+          dirty = true;
+          render();
+        });
+        head.appendChild(remove);
+        card.appendChild(head);
+        card.appendChild(el('div', 'gmain', draft.en_us + ' → ' + draft.zh_meme));
+        card.appendChild(el('div', 'gside',
+          '官方 ' + (draft.zh_cn || '—') +
+          (draft.sfw ? ' · sfw ' + draft.sfw : '') +
+          (draft.sfc ? ' · sfc ' + draft.sfc : '') +
+          ' · ' + (draft.severity || 'error')));
+        if (draft.notes) card.appendChild(el('div', 'gnotes', draft.notes));
+        card.appendChild(glossaryReplaceButton(draft));
+        fragment.appendChild(card);
+        shown += 1;
+      });
+    }
+
+    var list = glossaryEntries.filter(function (entry) {
+      return interested([entry.id, entry.en_us, entry.zh_cn, entry.zh_meme, entry.notes].join(' '));
+    });
+    fragment.appendChild(el('div', 'ghead', 'approved 术语 ' + list.length + ' 条'));
+    list.slice(0, limits.glossary).forEach(function (entry) {
+      var card = el('div', 'gcard');
+      var head = el('div', 'ghead');
+      head.appendChild(el('span', 'badge origin', entry.status || 'approved'));
+      head.appendChild(el('span', 'badge term', entry.severity || 'error'));
+      head.appendChild(el('code', 'key', entry.id));
+      card.appendChild(head);
+      card.appendChild(el('div', 'gmain', entry.en_us + ' → ' + entry.zh_meme));
+      card.appendChild(el('div', 'gside',
+        '官方 ' + (entry.zh_cn || '—') +
+        (entry.sfw ? ' · sfw ' + entry.sfw : '') +
+        (entry.sfc ? ' · sfc ' + entry.sfc : '')));
+      if (entry.notes) card.appendChild(el('div', 'gnotes', entry.notes));
+      card.appendChild(glossaryReplaceButton(entry));
+      fragment.appendChild(card);
       shown += 1;
     });
     var box = $('rows');
     box.replaceChildren(fragment);
-    if (!shown) box.appendChild(el('p', 'empty', '没有匹配的条目'));
+    if (!shown) box.appendChild(el('p', 'empty', '没有匹配的术语'));
     $('shown').textContent = shown;
+  }
+
+  function render() {
+    if (tab === 'glossary') {
+      renderGlossary();
+      updateCounts();
+      refreshMatches();
+      return;
+    }
+    var rows = tab === 'existing' ? existingRows : pendingRows;
+    var limit = tab === 'existing' ? limits.existing : limits.pending;
+    var fragment = document.createDocumentFragment();
+    var shown = 0, matched = 0;
+    rows.forEach(function (row, index) {
+      if (!matches(row)) return;
+      matched += 1;
+      if (shown >= limit) return;
+      var st = tab === 'existing' ? existingState.get(row.key) : state.get(row.key);
+      fragment.appendChild(
+        tab === 'existing' ? makeExistingCard(row, index, st) : makeCard(row, index, st)
+      );
+      shown += 1;
+    });
+    var box = $('rows');
+    box.replaceChildren(fragment);
+    if (!matched) box.appendChild(el('p', 'empty', '没有匹配的条目'));
+    $('shown').textContent = shown;
+    var more = $('more');
+    more.replaceChildren();
+    if (matched > shown) {
+      var button = el('button', null, '加载更多（还有 ' + (matched - shown) + ' 条）');
+      button.type = 'button';
+      button.addEventListener('click', function () {
+        if (tab === 'existing') limits.existing += 120;
+        render();
+      });
+      more.appendChild(button);
+    }
     updateCounts();
+    refreshMatches();
   }
 
   function flash(message) {
     $('msg').textContent = message;
-    window.setTimeout(function () { $('msg').textContent = ''; }, 4000);
+    window.setTimeout(function () { $('msg').textContent = ''; }, 5000);
   }
 
+  // --- find / replace -----------------------------------------------------
+  function matchText(row) {
+    if (tab === 'existing') return effectiveExistingValue(row);
+    return effectivePendingValue(row);
+  }
+
+  function currentFind() {
+    return $('find').value || $('search').value;
+  }
+
+  function refreshMatches() {
+    var box = $('matches');
+    var find = currentFind();
+    var replaceValue = $('replace').value;
+    box.replaceChildren();
+    selectedMatches.clear();
+    if (!find || tab === 'glossary') {
+      $('match-count').textContent = tab === 'glossary' ? '术语页不适用替换' : '0 处匹配';
+      return;
+    }
+    var items = [];
+    activeRows().forEach(function (row) {
+      if (!inFilter(row)) return;
+      var text = matchText(row);
+      if (!text || text.indexOf(find) === -1) return;
+      items.push({
+        key: row.key,
+        before: text,
+        after: text.split(find).join(replaceValue),
+        row: row
+      });
+    });
+    var source = $('find').value ? '' : '（用搜索框关键词）';
+    $('match-count').textContent = items.length + ' 处匹配' + source +
+      (replaceValue ? '（预览右）' : '（先填替换值）');
+    var shown = items.slice(0, 200);
+    shown.forEach(function (item) {
+      selectedMatches.set(item.key, true);
+      var label = el('label', 'match');
+      var box2 = el('input');
+      box2.type = 'checkbox';
+      box2.checked = true;
+      box2.addEventListener('change', function () {
+        if (box2.checked) selectedMatches.set(item.key, true);
+        else selectedMatches.delete(item.key);
+        updateReplaceButton();
+      });
+      label.appendChild(box2);
+      label.appendChild(el('span', 'mkey', item.key));
+      var text = el('span', 'mtext');
+      if (replaceValue) {
+        var oldPart = item.before.replace(find, '\u0000');
+        var pieces = oldPart.split('\u0000');
+        text.appendChild(document.createTextNode(truncate(pieces[0] || '', 40)));
+        text.appendChild(el('span', 'mold', find));
+        text.appendChild(document.createTextNode(truncate(pieces[1] || '', 40)));
+        text.appendChild(document.createTextNode(' → '));
+        text.appendChild(el('span', 'mnew', item.after));
+      } else {
+        text.textContent = truncate(item.before, 90);
+      }
+      label.appendChild(text);
+      box.appendChild(label);
+    });
+    if (items.length > shown.length) {
+      box.appendChild(el('p', 'muted', '另有 ' + (items.length - shown.length) + ' 处未列出；可先用搜索收窄。'));
+    }
+    updateReplaceButton();
+  }
+
+  function updateReplaceButton() {
+    var busy = selectedMatches.size;
+    $('apply-replace').textContent = busy
+      ? '替换勾选的 ' + busy + ' 条（不确认）'
+      : '替换勾选的条目（不确认）';
+  }
+
+  $('match-all').addEventListener('click', function () {
+    Array.prototype.forEach.call($('matches').querySelectorAll('input[type=checkbox]'), function (box) {
+      box.checked = true;
+      selectedMatches.set(box.parentElement.querySelector('.mkey').textContent, true);
+    });
+    updateReplaceButton();
+  });
+  $('match-none').addEventListener('click', function () {
+    Array.prototype.forEach.call($('matches').querySelectorAll('input[type=checkbox]'), function (box) {
+      box.checked = false;
+    });
+    selectedMatches.clear();
+    updateReplaceButton();
+  });
+  $('apply-replace').addEventListener('click', function () {
+    var find = currentFind();
+    var replaceValue = $('replace').value;
+    if (!find) { flash('先填查找内容'); return; }
+    if (!replaceValue) { flash('先填替换内容（不支持替换成空）'); return; }
+    if (!selectedMatches.size) { flash('没有勾选要替换的行'); return; }
+    var count = 0;
+    activeRows().forEach(function (row) {
+      if (!selectedMatches.has(row.key)) return;
+      var st = tab === 'existing' ? existingState.get(row.key) : state.get(row.key);
+      if (!st || st.locked) return;
+      var text = matchText(row);
+      if (!text || text.indexOf(find) === -1) return;
+      var next = text.split(find).join(replaceValue);
+      st.value = next;
+      st.action = tab === 'existing' ? 'value' : 'custom';
+      st.replaced = true;
+      st.touched = false;
+      st.selected = true;
+      count += 1;
+    });
+    dirty = true;
+    if (!count) { flash('没有可替换的行'); return; }
+    render();
+    flash('已替换 ' + count + ' 条，但未确认；点「确认选中的行」写入已确认');
+  });
+
+  // --- selection / confirmation ------------------------------------------
+  function selectFiltered(selected) {
+    filteredRows().forEach(function (row) {
+      var st = tab === 'existing' ? existingState.get(row.key) : state.get(row.key);
+      if (st) st.selected = selected;
+    });
+    render();
+  }
+  $('select-all').addEventListener('click', function () { selectFiltered(true); });
+  $('select-none').addEventListener('click', function () { selectFiltered(false); });
+  $('confirm-selected').addEventListener('click', function () {
+    var count = 0;
+    activeRows().forEach(function (row) {
+      var st = tab === 'existing' ? existingState.get(row.key) : state.get(row.key);
+      if (!st || st.locked || !st.selected) return;
+      if (tab === 'pending' && !st.action) return;
+      st.touched = true;
+      st.replaced = false;
+      count += 1;
+    });
+    dirty = true;
+    render();
+    flash(count
+      ? '已确认选中的 ' + count + ' 条'
+      : '没有可确认的选中行（待决行要先选动作）');
+  });
+
+  // --- bulk pending actions ----------------------------------------------
   function bulk(action) {
-    var targets = rows.filter(function (row) {
+    var targets = pendingRows.filter(function (row) {
       var st = state.get(row.key);
       if (st.locked || !matches(row)) return false;
       return action === 'keep' ? !!row.zh_cn : !!row.proposed;
@@ -567,6 +1305,7 @@ code.cmd {
       var st = state.get(row.key);
       st.action = action;
       st.touched = true;
+      st.replaced = false;
     });
     dirty = true;
     render();
@@ -574,10 +1313,11 @@ code.cmd {
 
   function collect() {
     var decisions = [];
+    var corrections = [];
     var invalid = [];
     var empty = 0;
     var onlyTouched = $('only-touched').checked;
-    rows.forEach(function (row) {
+    pendingRows.forEach(function (row) {
       var st = state.get(row.key);
       if (st.locked) return;
       if (onlyTouched && !st.touched) return;
@@ -600,7 +1340,32 @@ code.cmd {
           feedback: st.notes, expect: expectOf(row) });
       }
     });
-    return { decisions: decisions, invalid: invalid, empty: empty };
+    existingRows.forEach(function (row) {
+      var st = existingState.get(row.key);
+      if (!st || st.locked) return;
+      if (onlyTouched && !st.touched) return;
+      if ($('only-filtered').checked && !inFilter(row)) return;
+      var changedValue = st.action === 'value'
+        ? st.value !== st.baseValue
+        : (st.action === 'keep' && (row.zh_cn || '') !== st.baseValue);
+      var changedOverlay = st.sfcEdited || st.sfwEdited;
+      if (!changedValue && !changedOverlay) return;
+      var item = {
+        key: row.key,
+        action: st.action === 'keep' ? 'keep' : 'value',
+        value: st.action === 'keep' ? (row.zh_cn || '') : st.value,
+        notes: st.notes,
+        expect: { decision: row.decision || '', value: row.value || '', zh_cn: row.zh_cn || '' }
+      };
+      if (st.sfcEdited) item.sfc_value = st.sfc;
+      if (st.sfwEdited) item.sfw_value = st.sfw;
+      corrections.push(item);
+    });
+    return { decisions: decisions, corrections: corrections, invalid: invalid, empty: empty };
+  }
+
+  function expectOf(row) {
+    return { decision: row.decision, proposed: row.proposed, zh_cn: row.zh_cn };
   }
 
   $('export').addEventListener('click', function () {
@@ -610,24 +1375,41 @@ code.cmd {
         result.invalid.slice(0, 2).join('；') + (result.invalid.length > 2 ? '…' : ''));
       return;
     }
-    if (!result.decisions.length) { flash('没有可导出的条目'); return; }
+    if (!result.decisions.length && !result.corrections.length && !drafts.length) {
+      flash('没有可导出的条目');
+      return;
+    }
     var untouched = result.decisions.filter(function (item) {
       return !state.get(item.key).touched;
     }).length;
-    var scope = $('only-filtered').checked ? '当前筛选' : '全部待决';
-    var untouchedText = untouched
-      ? '其中 ' + untouched + ' 条仍是默认建议、你还没确认过。'
-      : '全部都已确认。';
-    if (!window.confirm(
-      '将导出 ' + result.decisions.length + ' 条（' + scope + '）。' +
-      untouchedText + '继续吗？')) return;
+    var unconfirmedCorrections = result.corrections.filter(function (item) {
+      var st = existingState.get(item.key);
+      return st && !st.touched;
+    }).length;
+    var unconfirmedReplace = 0;
+    pendingRows.concat(existingRows).forEach(function (row) {
+      var st = state.get(row.key) || existingState.get(row.key);
+      if (st && st.replaced) unconfirmedReplace += 1;
+    });
+    var scope = $('only-filtered').checked ? '当前筛选' : '全部';
+    var notes = [];
+    if (untouched) notes.push(untouched + ' 条待决仍是默认建议、你还没确认');
+    if (unconfirmedCorrections) notes.push(unconfirmedCorrections + ' 条既有文本修正未确认');
+    if (unconfirmedReplace) notes.push(unconfirmedReplace + ' 条替换后未确认');
+    var message = '将导出 ' + result.decisions.length + ' 条待决 + ' +
+      result.corrections.length + ' 条既有文本修正 + ' + drafts.length + ' 条术语草案（' + scope + '）。' +
+      (notes.length ? '其中 ' + notes.join('，') + '。' : '全部都已确认。') +
+      '继续吗？';
+    if (!window.confirm(message)) return;
 
     var output = {
       schema: 1,
       version: payload.version,
       generated_at: new Date().toISOString(),
       reviewer: 'sheet',
-      decisions: result.decisions
+      decisions: result.decisions,
+      corrections: result.corrections,
+      glossary: drafts
     };
     var filename = 'sheet-decisions-' + payload.version.replace(/[^\w.-]+/g, '-') + '.json';
     var blob = new Blob([JSON.stringify(output, null, 2)], { type: 'application/json' });
@@ -641,16 +1423,17 @@ code.cmd {
     window.setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
 
     exported = true;
-    $('export-count').textContent = result.decisions.length;
+    $('export-count').textContent = result.decisions.length + result.corrections.length;
     $('export-note').textContent = result.empty
-      ? '另有 ' + result.empty + ' 条未选择，未包含在文件里。'
+      ? '另有 ' + result.empty + ' 条待决未选择，未包含在文件里。'
       : '文件在浏览器的下载目录（通常为 ~/Downloads）。';
     $('command').textContent = 'python3 scripts/review.py decide --file ~/Downloads/' + filename;
     $('result').classList.add('show');
     $('result').hidden = false;
     document.body.classList.add('exported');
     dirty = false;
-    flash('已导出 ' + result.decisions.length + ' 条');
+    flash('已导出 ' + result.decisions.length + ' 条待决 + ' +
+      result.corrections.length + ' 条修正');
   });
 
   $('copy').addEventListener('click', function () {
@@ -674,35 +1457,84 @@ code.cmd {
   $('bulk-keep').addEventListener('click', function () { bulk('keep'); });
   $('bulk-candidate').addEventListener('click', function () { bulk('candidate'); });
   $('bulk-confirm').addEventListener('click', function () {
-    var targets = rows.filter(function (row) {
+    var targets = pendingRows.filter(function (row) {
       var st = state.get(row.key);
       return !st.locked && matches(row) && st.action;
     });
     if (!targets.length) { flash('当前筛选没有已选动作的行'); return; }
-    targets.forEach(function (row) { state.get(row.key).touched = true; });
+    targets.forEach(function (row) {
+      var st = state.get(row.key);
+      st.touched = true;
+      st.replaced = false;
+    });
     dirty = true;
     render();
     flash('已确认 ' + targets.length + ' 条');
   });
   $('reset').addEventListener('click', function () {
     if (!window.confirm('放弃当前选择，全部恢复为建议值？')) return;
-    rows.forEach(function (row) {
+    pendingRows.forEach(function (row) {
       var st = state.get(row.key);
       st.action = row.suggestion ? row.suggestion.action : null;
       st.value = '';
       st.notes = '';
       st.touched = false;
+      st.replaced = false;
+      st.selected = false;
+    });
+    existingRows.forEach(function (row) {
+      var st = existingState.get(row.key);
+      st.action = '';
+      st.value = st.baseValue;
+      st.notes = '';
+      st.touched = false;
+      st.replaced = false;
+      st.selected = false;
+      st.sfc = row.sfc || '';
+      st.sfw = row.sfw || '';
+      st.sfcEdited = false;
+      st.sfwEdited = false;
     });
     dirty = true;
     render();
   });
+
+  // --- tabs --------------------------------------------------------------
+  function switchTab(next) {
+    tab = next;
+    ['pending', 'existing', 'glossary'].forEach(function (name) {
+      $('tab-' + name).classList.toggle('active', name === next);
+    });
+    $('replace-tool').style.display = next === 'glossary' ? 'none' : '';
+    $('hint-text').textContent = next === 'existing'
+      ? '倒查既有文本：搜索结果里勾选要改的行，改完点「确认选中的行」；主文件里不在本次 diff 的键会作为 correction 写进 review.csv。'
+      : (next === 'glossary'
+        ? '术语表：approved 条目会进入 generate 提示词并作为校验约束；网页里新建的条目先导出成 draft。'
+        : '所有未决条目都在这里，按建议预选（有候选选候选，否则官方）。「建议先看」的条目排在最前。');
+    if (next === 'existing') limits.existing = 80;
+    render();
+  }
+  $('tab-pending').addEventListener('click', function () { switchTab('pending'); });
+  $('tab-existing').addEventListener('click', function () { switchTab('existing'); });
+  $('tab-glossary').addEventListener('click', function () { switchTab('glossary'); });
+
   $('only-hint').addEventListener('change', render);
+  $('only-glossary').addEventListener('change', render);
   $('hide-touched').addEventListener('change', render);
   famSelect.addEventListener('change', render);
   var searchTimer = null;
   $('search').addEventListener('input', function () {
     window.clearTimeout(searchTimer);
     searchTimer = window.setTimeout(render, 120);
+  });
+  var findTimer = null;
+  $('find').addEventListener('input', function () {
+    window.clearTimeout(findTimer);
+    findTimer = window.setTimeout(refreshMatches, 120);
+  });
+  $('replace').addEventListener('input', function () {
+    window.clearTimeout(findTimer);
+    findTimer = window.setTimeout(refreshMatches, 120);
   });
 
   window.addEventListener('beforeunload', function (event) {
@@ -711,6 +1543,21 @@ code.cmd {
       event.returnValue = '';
     }
   });
+
+  // --- draft helper ------------------------------------------------------
+  function startDraft(row, hit) {
+    glossaryForm = {
+      en_us: hit ? hit.en_us : (row.en_us || ''),
+      zh_cn: hit ? (hit.zh_cn || '') : (row.zh_cn || ''),
+      zh_meme: hit ? hit.zh_meme : currentValueOf(row),
+      sfw: hit ? (hit.sfw || '') : '',
+      sfc: hit ? (hit.sfc || '') : '',
+      notes: '来自 ' + row.key + (hit ? '（术语违约修正）' : ''),
+      severity: hit ? String(hit.severity || 'error').toLowerCase() : 'error'
+    };
+    switchTab('glossary');
+    flash('已预填；改好后点「加入术语草案」');
+  }
 
   render();
 })();

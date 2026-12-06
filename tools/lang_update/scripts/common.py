@@ -40,7 +40,7 @@ except Exception:  # pragma: no cover
 # ---------------------------------------------------------------------------
 
 SCHEMA = 1
-PROMPT_VERSION = "meme-v1.1"
+PROMPT_VERSION = "meme-v1.2"
 
 TOOL_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = TOOL_DIR.parent.parent
@@ -56,6 +56,7 @@ LLM_CACHE = CACHE_DIR / "llm"
 MAIN_JSON = REPO_ROOT / "modules/meme_resourcepack/assets/minecraft/lang/zh_meme.json"
 SFC_JSON = REPO_ROOT / "modules/lang_sfc/add.json"
 SFW_JSON = REPO_ROOT / "modules/lang_sfw/add.json"
+GLOSSARY_JSON = TOOL_DIR / "glossary.json"
 FILTERS_JSON = STATE_DIR / "filters.json"
 CONFIG_JSON = TOOL_DIR / "config.local.json"
 
@@ -617,7 +618,16 @@ def batch_key(
     keys: Sequence[str],
     prompt_version: str = PROMPT_VERSION,
     model: str = DEFAULT_MODEL,
+    extra: str = "",
 ) -> str:
+    """Cache key for one generation batch.
+
+    ``extra`` carries inputs that change the prompt without changing the key
+    set -- currently the hash of the cherry-picked glossary entries.  A term
+    change must invalidate the cached response or the model would keep using
+    the old terminology.
+    """
+
     payload = "\n".join(
         [
             str(version),
@@ -625,6 +635,7 @@ def batch_key(
             ",".join(sorted(keys)),
             str(prompt_version),
             str(model),
+            str(extra),
         ]
     )
     return sha1_text(payload)[:32]
@@ -652,6 +663,27 @@ def main_text(obj: Mapping[str, str]) -> str:
 
 def write_main_if_changed(obj: Mapping[str, str]) -> bool:
     return write_text_atomic(MAIN_JSON, main_text(obj))
+
+
+def cached_vanilla(version: str | None) -> dict[str, dict[str, str]]:
+    """Read cached ``en_us`` / ``zh_cn`` without touching the network.
+
+    Many read-only views (review sheet, glossary check, status) must work
+    offline; they degrade to empty maps when the version was never fetched.
+    """
+
+    result: dict[str, dict[str, str]] = {"en_us": {}, "zh_cn": {}}
+    if not version:
+        return result
+    try:
+        version = validate_version_name(version)
+    except CliError:
+        return result
+    for name in ("en_us", "zh_cn"):
+        data = read_json(vanilla_dir(version) / f"{name}.json", default=None)
+        if isinstance(data, dict):
+            result[name] = {str(k): str(v) for k, v in data.items() if isinstance(v, str)}
+    return result
 
 
 def load_filters() -> dict[str, dict[str, str]]:

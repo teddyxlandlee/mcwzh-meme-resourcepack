@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -146,6 +148,12 @@ class ApplyTests(unittest.TestCase):
         ]
         (self.run / "review.csv").write_text(render_review(rows), encoding="utf-8")
 
+        self.glossary = base / "glossary.json"
+        self._env = mock.patch.dict(
+            os.environ, {"LANG_UPDATE_GLOSSARY": str(self.glossary)}
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
         self._orig = {
             "common.MAIN_JSON": common.MAIN_JSON,
             "common.SFC_JSON": common.SFC_JSON,
@@ -293,6 +301,38 @@ class ApplyTests(unittest.TestCase):
         decisions = finalize_review.finalize(self.run)
         self.assertEqual(decisions["entries"]["block.minecraft.new_wall"]["value"], "新墙")
         self.assertEqual(decisions["entries"]["block.minecraft.new_wall"]["source"], "KEEP")
+
+
+    def test_glossary_violation_blocks_apply(self) -> None:
+        self.glossary.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "entries": [
+                        {
+                            "id": "new-wall",
+                            "en_us": "New Wall",
+                            "zh_cn": "新墙",
+                            "zh_meme": "新墙墙",
+                            "status": "approved",
+                            "severity": "error",
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaises(Exception) as context:
+            apply_mod.apply(
+                self.run,
+                write=False,
+                cleanup_legacy=False,
+                force=False,
+                write_report=False,
+            )
+        self.assertIn("GLOSSARY_TERM", str(getattr(context.exception, "detail", "")) +
+                      str(context.exception))
 
 
 if __name__ == "__main__":

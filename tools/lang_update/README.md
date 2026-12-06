@@ -19,6 +19,7 @@
 | 生成候选 | **必需**（AI 路径） | 可代跑 | 评审候选 | `F`，难族 `P` |
 | 摘要 / 待决列表 | 可建议 | 可汇总 | **逐条裁决** | `P`（重点）/`F`（摘要） |
 | 按族批量接受 | 可抽检 | 可代跑* | 点名该族 | `F` |
+| 术语表 / 术语检查 | 可起草 | 可代跑 | **批准术语** | `P` |
 | 校验 `validation.json` | 可解释 | 可汇总 | 修值/拒绝 | `F`/`P` |
 | apply | 可复核 dry-run | 可代跑 dry-run | **确认写入** | `P` |
 | audit | 可解释 | 可代跑 | 看冲突 | `F`/`P` |
@@ -71,7 +72,7 @@ python -c "import requests; print(requests.__version__)"
 python -m unittest discover -s tests
 ```
 
-最后一条应显示 `Ran ... OK`（当前 31 项）。测试不联网，不需要模型。
+最后一条应显示 `Ran ... OK`（当前 86 项）。测试不联网，不需要模型。
 
 > **LLM/DSH**：不需要 LLM；DSH 可代跑安装与自检。**Agent**：“装依赖并跑测试，失败就贴第一条错误。” **模型**：—。
 
@@ -216,6 +217,57 @@ python3 scripts/rework.py runs/26.4-rc-1 --revision TR-...
 - 决策单导出的 `rework-*.json` 可用 `python3 scripts/rework.py runs/<version> --from-json <file>` 导入为 draft。
 - 改单条仍然不会自动传播；传播是显式动作。
 
+### 术语表（`glossary.json`）
+
+术语表解决“AI 每条都自己发明译名”的问题。它是**唯一**可以把 `Packed Ice` 固定为
+`商 品 冰` 的地方，存在 `tools/lang_update/glossary.json`（随仓库提交）：
+
+```json
+{
+  "id": "packed-ice",
+  "en_us": "Packed Ice",
+  "zh_cn": "浮冰",
+  "zh_meme": "商 品 冰",
+  "sfw": null,
+  "sfc": null,
+  "notes": "全项目统一；复合词写成“商 品 冰…”（如 商 品 冰砖）",
+  "severity": "error",
+  "status": "approved"
+}
+```
+
+- **匹配**：英文术语按整词、忽略大小写匹配 `en_us`；`aliases` 可补复数/别名。
+  同时会匹配 `block.minecraft.packed_ice` 这类 key 形式。
+- **三处生效**：
+  1. `generate` 按批 cherry-pick 命中的 approved 条目塞进提示词；**术语表是硬约束**，
+     命中后官方 `zh_cn` 译法也要换成 `zh_meme`，并因此判 `MODIFY`；
+  2. `validate` / `apply` 把 approved 条目当校验约束：英文术语出现、译文却没有
+     `zh_meme` → `GLOSSARY_TERM`（`severity: error` 会阻断 apply）；
+  3. 评审网页可以倒查当前版本、一键替换，并把新术语导出成 **draft**。
+- **severity**：`error`（默认）/ `warn` / `info`。批准一个术语就意味着它必须被使用；
+  拿不准时用 `--severity warn`，或先留 `draft`。
+- **sfw / sfc fallback**：覆盖层派生时把 `zh_meme` 换成对应变体；`sfc` 缺省时回退到
+  `sfw`，`sfw` 缺省时保持 `zh_meme`（不替换）。`filters.json` 的通用替换仍在之后执行。
+  注意：覆盖层只在本次重算的键上更新；新增术语不会自动回填所有旧覆盖层（旧键下次变更时生效）。
+- **status**：`draft` 不进入提示词/校验；`approved` 生效；`deprecated` 保留备查。
+- **术语变了要重跑生成**：`generate` 只对尚未生成的批次生效；已有 `candidates.jsonl`
+  不会因为改术语表自动重算。需要重生成时先 `run.py <v> --rollback-to generate --yes`
+  （会丢评审），同批缓存键含术语表哈希，重跑不会命中旧缓存。
+
+```bash
+python3 scripts/glossary.py list [--status draft] [--search 浮冰] [--json]
+python3 scripts/glossary.py add --en-us "Packed Ice" --zh-cn 浮冰 --zh-meme "商 品 冰" \
+  --notes "全项目统一" [--severity error] [--draft]
+python3 scripts/glossary.py approve --id packed-ice --by <name>
+python3 scripts/glossary.py set --id packed-ice --zh-meme "商 品 冰"
+python3 scripts/glossary.py import --file ~/Downloads/sheet-decisions-26.4-rc-1.json
+python3 scripts/glossary.py check --run runs/26.4-rc-1        # 检查评审值/候选
+python3 scripts/glossary.py check --corpus                   # 检查整个 zh_meme.json
+```
+
+> **LLM/DSH**：DSH 可以起草术语、跑 `check`、解释违约；`approve` 是人对术语的签字，必须用户点头。
+> 网页里新建的条目在 `decide` 时只会落 **draft**。**模型**：`P`（术语边界）。
+
 ### 用决策单网页（推荐给人用）
 
 不想逐条敲 `set` 时，先生成离线决策单（单文件、无服务器，双击即可打开）：
@@ -225,10 +277,14 @@ python3 scripts/review.py sheet            # 写 runs/<version>/sheet.html
 python3 scripts/review.py sheet --open     # 生成并用浏览器打开
 ```
 
-- 列出**全部**待决条目；建议先看的排在最前，但不隐藏任何行。
-- 按建议预选（有候选选候选，否则官方）；按族筛选、搜索、批量「当前筛选全用官方/候选」；可勾选「只看建议先看」。
-- 筛选只影响浏览；导出默认全部待决，勾选「只导出当前筛选」才会按族/搜索/「只看建议先看」收窄。
-- 每行可写备注；备注写入 `notes`，选「拒绝」时写入 `feedback`。
+- 左侧栏：族筛选、搜索、**查找替换**、全选/全不选、确认选中的行。
+- 三个页签：**待决**（本版本新键）、**既有文本**（倒查）、**术语表**。
+- 待决页列出**全部**待决条目；建议先看的排在最前，但不隐藏任何行；按建议预选（有候选选候选，否则官方）。
+- **查找替换**：在译文里查找（如 `浮冰`；「查找」留空时直接用上方搜索词），替换成（如 `商 品 冰`）。匹配列表默认全选，可「全选匹配/全不选」；点「替换勾选的条目」只改值，**不会自动确认**；替换后的行带「替换·待确认」并自动勾选，点「确认选中的行」才算确认。术语违约的条目还有「套用术语」，一次把官方译法换成 `zh_meme`。
+- **既有文本页**（倒查）：本 run 已裁决的行 + 主文件 `zh_meme.json` 全量 + sfc/sfw 覆盖层。可搜索、替换、改值、写备注；`确认` 后导出为 `corrections`。主文件里不在本次 diff 的键会由 `decide` 追加进 `review.csv`（`finalize`/`apply` 照常处理），已裁决的行则以「倒查修正」覆盖。覆盖层独有的键只读。
+- **术语表页**：查看 approved 条目；从任意行「存为术语」或手填表单，加入「待导出草案」；导出后 `decide` 会写成 draft。条目上的「填入替换（当前版本）」会把官方译法填进查找、统一译法填进替换，回到待决页手动勾选确认。
+- 筛选只影响浏览；导出默认全部待决 + 你改过的既有文本；勾选「只导出当前筛选」才按族/搜索收窄。
+- 每行可写备注；备注写入 `notes`，选「拒绝」时写入 `feedback`，倒查修正也写 `notes`。
 - 每行有「确认」/「撤销」：确认 = 已复核（即使沿用建议值），撤销 = 恢复建议值并清备注。页头「已确认」= 改过或点过确认的行数。
 - `confidence` 显示为「模型自评（未校准）」，只作排序/参考，不是质量保证；「建议先看」的原因会翻译成中文。
 - 每行可展开「相关键 N」：列出跨族相关键及关系；**勾选**决定是否写入 `rework-*.json` 草案（不勾选只是参考），填旧/新术语即可导出。
@@ -247,9 +303,15 @@ python3 scripts/review.py decide --file ~/Downloads/sheet-decisions-26.4-rc-1.js
 `decide` 应用的是**你明确做出的选择**，因此不套用批量护栏（护栏只属于 `accept --family`）：
 
 - 接受任意 `pending` 条目；`set` 动作的备注写入 `notes`，`reject` 写入 `feedback`。
+- `corrections` 用于倒查：可以覆盖已裁决的行（`decision=edited` + `notes` 记「倒查修正」），也可以给主文件里不在 diff 的键追加 review 行；只是改覆盖层时带上 `sfc_value` / `sfw_value`。
+- `glossary` 是网页里新建的术语，`decide` 只写 **draft**（不批准），批准仍要 `glossary.py approve`。
 - 决策单带生成时的快照；`review.csv` 变了会报 `STALE`，要求重新生成，不拿旧值覆盖。
 - 同一份文件重复执行是幂等的（已应用会跳过）。
-- 失败不静默：逐条列出 key + 原因（`STALE` / `KEY_MISSING` / `ALREADY_DECIDED` …），成功的仍然落盘。
+- 失败不静默：逐条列出 key + 原因（`STALE` / `KEY_MISSING` / `ALREADY_DECIDED` / `GLOSSARY_INVALID` …），成功的仍然落盘。
+
+> 上次评审作废、想从头再来的话：先备份 `cp runs/<v>/review.csv runs/<v>/review.csv.bak`，再
+> `python3 scripts/review.py build runs/<v> --reset`（会丢弃裁决，保留 candidates），
+> 然后重跑 `validate.py --candidates` 和 `sheet`。
 
 > **LLM/DSH**：`sheet` 只读生成，DSH 可代跑；`decide` 是人做出选择后的落盘动作，DSH 可代跑并回报失败条目，但**不能替人改选择**。**模型**：—。
 
@@ -271,7 +333,9 @@ python3 scripts/review.py status  # DSH 可代跑；无需 LLM
 
 - 输出 `可 apply：是` 且退出码 `0`：可以继续。
 - 还有 `pending` / `rework`：退出码 `2`，先处理。
-- 有校验 `ERROR`：退出码 `4`，先看 `runs/<version>/validation.json`。
+- 有校验 `ERROR`：退出码 `4`。全部裁决后 `status` 会**重新校验最终值**（含术语表约束），
+  不再只信候选阶段的 `validation.json`；候选阶段的旧 ERROR 若已在评审中修正，会提示
+  「已在评审中修正」。
 
 > **LLM/DSH**：不需要 LLM；DSH 可代跑并回报 `0/2/4`。**Agent**：“跑 status，报 pending/rework/校验计数，不要改数据。” **模型**：—。
 
@@ -311,7 +375,7 @@ python3 scripts/apply.py runs/26.4-rc-1 --write  # 同上
 git status  # 人工确认工作树
 ```
 
-`apply` 会修改：
+`apply` 会先用 `glossary.json` 的 approved 条目校验最终值；违约的 `GLOSSARY_TERM` 会阻止写入（确需强写才用 `--force`）。它修改：
 
 - `modules/meme_resourcepack/assets/minecraft/lang/zh_meme.json`
 - `modules/lang_sfc/add.json`
@@ -448,6 +512,8 @@ python3 scripts/run.py 26.4-rc-1 --max-cost 1.00  # 生成阶段硬上限；DSH 
 | `STAGE_NOT_IMPLEMENTED`（退出码 6） | 构建依赖缺失，通常是没 `pnpm install`；或停在 `--until apply` |
 | `NO_BASE_SNAPSHOT`（退出码 7） | 用了 `--require-base` 但没有归档基线中文；去掉该参数，或接受 `unknown` |
 | 全是 `REVIEW`，没有候选 | 没配置模型；见第 6 节。这是正常降级，不是失败 |
+| `GLOSSARY_TERM` 阻断 apply | 译文没用术语表的 `zh_meme`；在 sheet 里「套用术语」或改值，或调整该条 severity |
+| AI 又把 `Packed Ice` 译成「浮冰」 | 确认 `glossary.json` 有 approved 的 `packed-ice`；重跑 `validate.py --candidates`，sheet 里用「套用术语」 |
 | `apply` 被拒绝 | 还有 pending/rework，或有校验 ERROR；先 `review.py status` |
 | 重跑会重复花钱吗 | 不会。同批命中 `cache/llm`；要强制重算才用 `--no-cache` |
 
@@ -468,13 +534,16 @@ python3 scripts/run.py 26.4-rc-1 --max-cost 1.00  # 生成阶段硬上限；DSH 
 | `validation.json` | 校验结果 |
 | `review.csv` | 评审表（用 `review.py` 操作） |
 | `review_summary.md` | 分族摘要 |
-| `sheet.html` | 离线评审决策单（全部待决；`decide --file` 的输入来源） |
+| `sheet.html` | 离线评审决策单（待决 + 既有文本 + 术语表；`decide --file` 的输入来源） |
 | `term_revisions.json` | 术语修订台账（draft / approved / applied） |
 | `affected.json` | 术语修订影响面（含关系/覆盖） |
 | `rework-review.csv` | 回炉复核表（人工过一遍后 `finalize_review.py --rework`） |
 | `decisions.json` | 最终裁决 |
 | `apply-report.md` | 写入了什么、保留了什么 |
 | `audit-report.md` | 键覆盖、格式、幂等审计 |
+
+项目术语表不在 `runs/` 下，而是随仓库提交的 `tools/lang_update/glossary.json`；approved
+条目进入 generate 提示词和校验，draft 等人工批准。
 
 > **LLM/DSH**：最值得给 LLM 看的是 `diff.json`、`validation.json`、`apply-report.md`、`audit-report.md`；DSH 可汇总，不写回。**Agent**：“读这四份，列高风险键、缺失项和前后不一致。” **模型**：`P`（审计）；`F`（摘要）。
 
@@ -488,9 +557,13 @@ python3 scripts/run.py <version> --explain       # 我在哪；DSH 可代跑
 python3 scripts/review.py summary                # 分族摘要；DSH/LLM 可读
 python3 scripts/review.py list --pending-only    # 全部待决；LLM 只建议
 python3 scripts/review.py set|reject|accept      # 裁决；set/reject 人工，accept 需点名
-python3 scripts/review.py sheet [--open]         # 生成离线决策单（全部待决）
+python3 scripts/review.py sheet [--open]         # 决策单（待决 + 既有文本 + 术语表）
 python3 scripts/review.py decide --file <json>   # 应用决策单；可先加 --dry-run
 python3 scripts/review.py related --key <k>      # 相关键（跨族，只读）
+python3 scripts/glossary.py list                # 术语表（只读）
+python3 scripts/glossary.py add|approve|set      # 维护术语（批准需人工）
+python3 scripts/glossary.py check --run runs/<v> # 按术语表检查评审值
+python3 scripts/glossary.py check --corpus       # 按术语表检查主文件
 python3 scripts/rework.py runs/<v> --create --from-key <k> --old <旧> --new <新> --scope term
 python3 scripts/rework.py runs/<v> --from-json <json>  # 导入决策单里的术语草案
 python3 scripts/review.py status                  # 能否 apply；DSH 可代跑

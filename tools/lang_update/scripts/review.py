@@ -44,9 +44,12 @@ from common import (
     REVIEW_QUEUES,
     RISK_FLAGS,
     SCHEMA,
+    SFC_JSON,
+    SFW_JSON,
     CliError,
     ExitCode,
     cli,
+    cached_vanilla,
     ensure_tool_dependencies,
     family_of,
     load_main,
@@ -67,6 +70,14 @@ from common import (
     write_json_atomic,
     write_review_if_changed,
     write_text_atomic,
+)
+from glossary import (
+    add_entries as glossary_add_entries,
+    approved_entries as glossary_approved,
+    check_value as glossary_check_value,
+    load_glossary,
+    save_glossary,
+    suggest_fix as glossary_suggest_fix,
 )
 from related import build_corpus, related_for
 # ---------------------------------------------------------------------------
@@ -347,6 +358,19 @@ def build_review_rows(
             row["queue"] = "A"
         if (row.get("decision") or "") not in REVIEW_DECISIONS:
             row["decision"] = "pending"
+
+    # Back-check rows for keys outside this version's diff (added by
+    # ``decide`` from the "既有文本" tab) must survive a rebuild.
+    known = {row["key"] for row in rows}
+    for key, row in rows_by_key.items():
+        if key in known:
+            continue
+        preserved = dict(row)
+        if (preserved.get("queue") or "") not in REVIEW_QUEUES:
+            preserved["queue"] = "B"
+        if (preserved.get("decision") or "") not in REVIEW_DECISIONS:
+            preserved["decision"] = "pending"
+        rows.append(preserved)
     return rows, {row["key"]: row["family"] for row in rows}
 
 
@@ -727,6 +751,8 @@ def _format_row(row: dict[str, str]) -> str:
 def cmd_list(args: argparse.Namespace) -> int:
     run_dir = select_run(args.run)
     rows = read_review(run_dir / "review.csv")
+    glossary_entries = glossary_approved(load_glossary()) if args.glossary else []
+    glossary_by_id = {str(entry.get("id")): entry for entry in glossary_entries}
     selected = [
         row
         for row in rows
@@ -745,9 +771,26 @@ def cmd_list(args: argparse.Namespace) -> int:
     label = "全部"
     shown = f"（显示 {len(selected)} 条）" if args.limit else ""
     print(f"{run_dir.name}：{label} 共 {total} 条{shown}")
+    hits_total = 0
     for row in selected:
         print()
         print(_format_row(row))
+        if glossary_entries:
+            value = _row_final_value(row) or row.get("proposed") or row.get("zh_cn") or ""
+            hits = _glossary_hits(
+                glossary_entries,
+                glossary_by_id,
+                key=row["key"],
+                en_us=row.get("en_us") or "",
+                value=value,
+            )
+            hits_total += len(hits)
+            for hit in hits:
+                print(f"  ! {hit.get('severity')} {hit.get('message')}")
+                if hit.get("fix"):
+                    print(f"    一键改法：{value} → {hit['fix']}")
+    if glossary_entries:
+        print(f"\n术语违约：{hits_total} 条")
     return ExitCode.OK
 
 
@@ -877,11 +920,180 @@ SHEET_ACTIONS = frozenset({"keep", "value", "reject"})
 SHEET_TEMPLATE_PATH = Path(__file__).resolve().parent / "sheet_template.html"
 
 
+def _row_final_value(row: dict[str, str]) -> str:
+    """Value a decided row currently stands for (empty while pending)."""
+
+    value = row.get("final_zh_meme") or ""
+    if value:
+        return value
+    decision = row.get("decision") or "pending"
+    if decision in {"accepted", "edited"}:
+        if (row.get("status") or "").upper() == "KEEP":
+            return row.get("zh_cn") or ""
+        return row.get("proposed") or row.get("zh_cn") or ""
+    return ""
+
+
+def _glossary_public(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            key: entry.get(key)
+            for key in (
+                "id",
+                "en_us",
+                "aliases",
+                "zh_cn",
+                "zh_meme",
+                "sfw",
+                "sfc",
+                "notes",
+                "severity",
+                "status",
+            )
+        }
+        for entry in entries
+    ]
+
+
+def _glossary_hits(
+    entries: list[dict[str, Any]],
+    by_id: dict[str, dict[str, Any]],
+    *,
+    key: str,
+    en_us: str,
+    value: str,
+) -> list[dict[str, Any]]:
+    hits = glossary_check_value(entries, key=key, en_us=en_us, value=value)
+    for hit in hits:
+        entry = by_id.get(str(hit.get("id") or ""))
+        hit["fix"] = glossary_suggest_fix(entry, value) if entry else None
+    return hits
+
+
+def _existing_rows(
+    rows: list[dict[str, str]],
+    *,
+    main: dict[str, str],
+    sfc: dict[str, str],
+    sfw: dict[str, str],
+    vanilla: dict[str, dict[str, str]],
+    diff_new: set[str],
+    glossary_entries: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Union of decided rows, the shipped main file and the sfc/sfw overlays.
+
+    This is the "倒查" corpus: everything whose text already exists, so a term
+    violation can be found and fixed even when the key is not in this
+    version's diff.
+    """
+
+    en_us_map = vanilla.get("en_us") or {}
+    zh_map = vanilla.get("zh_cn") or {}
+    by_id = {str(entry.get("id")): entry for entry in glossary_entries}
+    merged: dict[str, dict[str, Any]] = {}
+
+    def put(
+        key: str,
+        *,
+        origin: str,
+        current: str,
+        value: str,
+        decision: str = "",
+        status: str = "",
+        notes: str = "",
+    ) -> None:
+        existing = merged.get(key)
+        if existing is None:
+            existing = {
+                "key": key,
+                "family": family_of(key),
+                "en_us": en_us_map.get(key, ""),
+                "zh_cn": zh_map.get(key, ""),
+                "current": current,
+                "value": value,
+                "sfc": sfc.get(key, ""),
+                "sfw": sfw.get(key, ""),
+                "decision": decision,
+                "status": status,
+                "notes": notes,
+                "origin": origin,
+                "diff_new": key in diff_new,
+                "has_main": key in main,
+                "locked": False,
+            }
+            merged[key] = existing
+            return
+        existing["current"] = current or existing.get("current", "")
+        if value:
+            existing["value"] = value
+        if decision:
+            existing["decision"] = decision
+        if status:
+            existing["status"] = status
+        if notes:
+            existing["notes"] = notes
+        if origin == "review":
+            existing["origin"] = "review"
+        existing["has_main"] = existing.get("has_main") or key in main
+        existing["sfc"] = sfc.get(key, existing.get("sfc", ""))
+        existing["sfw"] = sfw.get(key, existing.get("sfw", ""))
+
+    for row in rows:
+        decision = row.get("decision") or "pending"
+        if decision == "pending":
+            continue
+        key = row["key"]
+        current = main.get(key, "")
+        value = _row_final_value(row) or current
+        put(
+            key,
+            origin="review",
+            current=current,
+            value=value,
+            decision=decision,
+            status=row.get("status") or "",
+            notes=row.get("notes") or "",
+        )
+        if decision == "rework":
+            merged[key]["locked"] = True
+            merged[key]["notes"] = _append_note(
+                merged[key].get("notes", ""), "已回炉：只用 rework.py 处理"
+            )
+    for key, value in main.items():
+        put(key, origin="main", current=value, value=value)
+    for layer, mapping in (("sfc", sfc), ("sfw", sfw)):
+        for key, value in mapping.items():
+            if key in merged or key in main:
+                continue
+            put(key, origin=layer, current="", value=value)
+            merged[key]["locked"] = True
+            merged[key]["notes"] = "仅存在于覆盖层；在主文件里改同一条后才会重算"
+
+    result: list[dict[str, Any]] = []
+    for key in sorted(merged):
+        item = merged[key]
+        item["glossary"] = _glossary_hits(
+            glossary_entries,
+            by_id,
+            key=key,
+            en_us=item["en_us"],
+            value=item["value"],
+        )
+        result.append(item)
+    return result
+
+
 def _sheet_payload(
     run_dir: Path,
     rows: list[dict[str, str]],
     validation: dict[str, list[dict[str, Any]]],
+    *,
+    vanilla: dict[str, dict[str, str]] | None = None,
+    glossary_entries: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    vanilla = vanilla or {"en_us": {}, "zh_cn": {}}
+    glossary_entries = glossary_entries or []
+    glossary_by_id = {str(entry.get("id")): entry for entry in glossary_entries}
     open_rows = [
         row
         for row in rows
@@ -901,6 +1113,7 @@ def _sheet_payload(
     )
     queue_counts = Counter(row.get("queue") or "" for row in open_rows)
     payload_rows: list[dict[str, Any]] = []
+    pending_glossary_hits = 0
     for row in open_rows:
         findings = validation.get(row["key"], [])
         decision = row.get("decision") or "pending"
@@ -920,6 +1133,15 @@ def _sheet_payload(
             reason = a_queue_reason(row, findings)
         else:
             reason = ""  # 未触发提示；UI 不显示队列标签
+        candidate_value = proposed or zh_cn
+        glossary_hits = _glossary_hits(
+            glossary_entries,
+            glossary_by_id,
+            key=row["key"],
+            en_us=row.get("en_us") or "",
+            value=candidate_value,
+        )
+        pending_glossary_hits += len(glossary_hits)
         payload_rows.append(
             {
                 "key": row["key"],
@@ -943,15 +1165,40 @@ def _sheet_payload(
                 "decision": decision,
                 "locked": locked,
                 "suggestion": suggestion,
+                "glossary": glossary_hits,
                 "related": related_for(corpus, row["key"], limit=12),
             }
         )
+
+    diff = read_json(run_dir / "diff.json", default=None) or {}
+    diff_new = {str(entry.get("key")) for entry in diff.get("new", []) if entry.get("key")}
+    main = load_main()
+    sfc = read_json(SFC_JSON, default={}) or {}
+    sfw = read_json(SFW_JSON, default={}) or {}
+    existing = _existing_rows(
+        rows,
+        main=main,
+        sfc={str(k): str(v) for k, v in sfc.items() if isinstance(v, str)}
+        if isinstance(sfc, dict)
+        else {},
+        sfw={str(k): str(v) for k, v in sfw.items() if isinstance(v, str)}
+        if isinstance(sfw, dict)
+        else {},
+        vanilla=vanilla,
+        diff_new=diff_new,
+        glossary_entries=glossary_entries,
+    )
+    existing_hits = sum(len(item["glossary"]) for item in existing)
+    existing_decided = sum(1 for item in existing if item["origin"] == "review")
+    existing_overlay = sum(1 for item in existing if item["origin"] in {"sfc", "sfw"})
     return {
         "schema": 1,
         "version": version_from_run_dir(run_dir),
         "generated_at": now_iso(),
         "run": pretty_relative(run_dir),
         "rows": payload_rows,
+        "existing": existing,
+        "glossary": _glossary_public(glossary_entries),
         "stats": {
             "queues": dict(sorted(queue_counts.items())),
             "hint": sum(
@@ -962,6 +1209,12 @@ def _sheet_payload(
             "locked": sum(1 for row in payload_rows if row["locked"]),
             "related_pairs": sum(len(row["related"]) for row in payload_rows),
             "families": dict(sorted(families.items())),
+            "glossary": len(glossary_entries),
+            "glossary_hits": pending_glossary_hits,
+            "existing": len(existing),
+            "existing_decided": existing_decided,
+            "existing_overlay": existing_overlay,
+            "existing_hits": existing_hits,
         },
     }
 
@@ -998,7 +1251,16 @@ def cmd_sheet(args: argparse.Namespace) -> int:
     run_dir = select_run(args.run)
     rows = read_review(run_dir / "review.csv")
     validation = load_validation_map(run_dir)
-    payload = _sheet_payload(run_dir, rows, validation)
+    version = version_from_run_dir(run_dir)
+    vanilla = cached_vanilla(version)
+    glossary_entries = glossary_approved(load_glossary())
+    payload = _sheet_payload(
+        run_dir,
+        rows,
+        validation,
+        vanilla=vanilla,
+        glossary_entries=glossary_entries,
+    )
     out = Path(args.out).expanduser() if args.out else run_dir / "sheet.html"
     if not out.parent.exists():
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -1009,6 +1271,14 @@ def cmd_sheet(args: argparse.Namespace) -> int:
         f"待决 {stats['open']} 条（建议先看 {stats['hint']}；"
         f"回炉只读 {stats['locked']}）"
     )
+    print(
+        f"  既有文本 {stats['existing']} 条"
+        f"（本 run 已裁决 {stats['existing_decided']} / 覆盖层 {stats['existing_overlay']}）；"
+        f"术语表 {stats['glossary']} 条；术语命中 待决 {stats['glossary_hits']} + "
+        f"既有 {stats['existing_hits']}"
+    )
+    if not vanilla.get("zh_cn"):
+        print("  提示：没有该版本的 zh_cn/en_us 缓存，既有文本页的官方对照为空。")
     print("  在浏览器中打开，导出 sheet-decisions-<version>.json 后运行：")
     print("  python scripts/review.py decide --file <导出的 json>")
     if args.open:
@@ -1088,6 +1358,78 @@ def _expect_mismatch(
     return None
 
 
+CORRECTION_ACTIONS = frozenset({"value", "keep"})
+
+
+def _correction_value(
+    row: dict[str, str], action: str, item: dict[str, Any], official: str | None
+) -> str:
+    if action == "keep":
+        value = (official or row.get("zh_cn") or "").strip()
+        if not value:
+            raise ValueError("该条没有官方 zh_cn，不能选「回到官方」")
+        return value
+    raw = item.get("value")
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("correction 需要非空 value")
+    return raw
+
+
+def _correction_expect_mismatch(
+    row: dict[str, str], expect: Any, *, current: str | None = None
+) -> str | None:
+    if expect is None:
+        return None
+    if not isinstance(expect, dict):
+        return "expect 必须是对象"
+    decision = row.get("decision") or ""
+    if decision == "pending":
+        decision = ""
+    if current is not None:
+        current_value = current
+    else:
+        current_value = _row_final_value(row) if decision else ""
+    checks = {
+        "decision": decision,
+        "value": current_value,
+        "zh_cn": row.get("zh_cn") or "",
+    }
+    for field, actual in checks.items():
+        if field in expect and str(expect.get(field) or "") != str(actual or ""):
+            return f"决策单已过期（{field} 已变化），请重新生成 sheet"
+    return None
+
+
+def _stub_row(
+    key: str,
+    *,
+    en_us: str,
+    zh_cn: str,
+    reviewer: str | None,
+) -> dict[str, str]:
+    """A review row for a key outside this version's diff (back-check)."""
+
+    return {
+        "key": key,
+        "family": family_of(key),
+        "en_us": en_us,
+        "zh_cn": zh_cn,
+        "proposed": "",
+        "status": "MODIFY",
+        "queue": "B",
+        "decision": "pending",
+        "final_zh_meme": "",
+        "sfc_value": "",
+        "sfw_value": "",
+        "confidence": "",
+        "flags": "",
+        "feedback": "",
+        "term_revision_id": "",
+        "reviewer": reviewer or "",
+        "notes": "",
+    }
+
+
 def cmd_decide(args: argparse.Namespace) -> int:
     run_dir = select_run(args.run)
     data = _read_decisions_file(args.file)
@@ -1100,10 +1442,19 @@ def cmd_decide(args: argparse.Namespace) -> int:
             code="VERSION_MISMATCH",
             next_command=f"python scripts/review.py sheet --run runs/{version}",
         )
-    items = data.get("decisions")
-    if not isinstance(items, list) or not items:
+    items = data.get("decisions") or []
+    corrections = data.get("corrections") or []
+    glossary_drafts = data.get("glossary") or []
+    if not isinstance(items, list):
+        items = []
+    if not isinstance(corrections, list):
+        corrections = []
+    if not isinstance(glossary_drafts, list):
+        glossary_drafts = []
+    glossary_drafts = [item for item in glossary_drafts if isinstance(item, dict)]
+    if not items and not corrections and not glossary_drafts:
         raise CliError(
-            "决策单没有 decisions 条目",
+            "决策单没有 decisions / corrections / glossary 条目",
             ExitCode.ERROR,
             code="DECISIONS_EMPTY",
             next_command="在决策单里做出选择后重新导出",
@@ -1113,6 +1464,7 @@ def cmd_decide(args: argparse.Namespace) -> int:
     by_key = {row["key"]: row for row in rows}
     reviewer = args.reviewer or str(data.get("reviewer") or "") or None
     applied: list[str] = []
+    corrected: list[str] = []
     skipped: list[dict[str, str]] = []
     failed: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -1156,7 +1508,7 @@ def cmd_decide(args: argparse.Namespace) -> int:
                 fail(
                     key,
                     "ALREADY_DECIDED",
-                    f"已裁决为 {row.get('decision')}，不覆盖",
+                    f"已裁决为 {row.get('decision')}，不覆盖（倒查修正请用 corrections）",
                 )
             continue
 
@@ -1181,7 +1533,103 @@ def cmd_decide(args: argparse.Namespace) -> int:
                 )
         applied.append(key)
 
-    if applied and not args.dry_run:
+    # Back-check: corrections may revise decided rows and add main-file keys.
+    vanilla = cached_vanilla(version) if corrections else {"zh_cn": {}, "en_us": {}}
+    zh_map = vanilla.get("zh_cn") or {}
+    en_map = vanilla.get("en_us") or {}
+    main_data = load_main() if corrections else {}
+    for raw_item in corrections:
+        if not isinstance(raw_item, dict):
+            fail("", "INVALID_ITEM", "corrections 条目必须是对象")
+            continue
+        key = str(raw_item.get("key") or "").strip()
+        action = str(raw_item.get("action") or "value").strip() or "value"
+        if not key:
+            fail("", "KEY_MISSING", "correction 缺少 key")
+            continue
+        if key in seen:
+            fail(key, "DUPLICATE", "同一 key 同时出现在 decisions 和 corrections")
+            continue
+        seen.add(key)
+        if action not in CORRECTION_ACTIONS:
+            fail(key, "INVALID_ACTION", f"correction 未知 action：{action or '（空）'}")
+            continue
+        row = by_key.get(key)
+        created = row is None
+        official = zh_map.get(key)
+        if created:
+            if not official and key not in main_data:
+                fail(key, "KEY_MISSING", "review.csv / 主文件 / 目标 zh_cn 都没有这个 key")
+                continue
+            row = _stub_row(
+                key,
+                en_us=en_map.get(key, ""),
+                zh_cn=official or "",
+                reviewer=reviewer,
+            )
+        if official is None:
+            official = row.get("zh_cn") or None
+        try:
+            value = _correction_value(row, action, raw_item, official)
+        except ValueError as exc:
+            fail(key, "INVALID_VALUE", str(exc))
+            continue
+        sfc_value = raw_item.get("sfc_value") if "sfc_value" in raw_item else None
+        sfw_value = raw_item.get("sfw_value") if "sfw_value" in raw_item else None
+        already = (
+            not created
+            and (row.get("decision") or "pending") in {"accepted", "edited"}
+            and _row_final_value(row) == value
+            and (sfc_value is None or (row.get("sfc_value") or "") == str(sfc_value or ""))
+            and (sfw_value is None or (row.get("sfw_value") or "") == str(sfw_value or ""))
+        )
+        if already:
+            skipped.append({"key": key, "code": "ALREADY", "message": "修正已应用过"})
+            continue
+        mismatch = _correction_expect_mismatch(
+            row,
+            raw_item.get("expect"),
+            current=main_data.get(key, "") if created else None,
+        )
+        if mismatch:
+            fail(key, "STALE", mismatch)
+            continue
+        if created:
+            rows.append(row)
+            by_key[key] = row
+        if not args.dry_run:
+            note = _append_note(row.get("notes", ""), "倒查修正")
+            raw_note = str(raw_item.get("notes") or "").strip()
+            if raw_note:
+                note = _append_note(note, raw_note)
+            _apply_set(
+                row,
+                value=value,
+                notes=note,
+                sfc=None if sfc_value is None else str(sfc_value),
+                sfw=None if sfw_value is None else str(sfw_value),
+                reviewer=reviewer,
+            )
+        corrected.append(key)
+
+    glossary_result: dict[str, Any] = {"added": [], "updated": [], "skipped": []}
+    if glossary_drafts:
+        glossary_data = load_glossary()
+        glossary_result = glossary_add_entries(
+            glossary_data,
+            glossary_drafts,
+            status="draft",
+            source="review",
+            by=reviewer or "sheet",
+        )
+        for item in glossary_result.get("invalid") or []:
+            fail("", "GLOSSARY_INVALID", str(item))
+        if not args.dry_run and (
+            glossary_result.get("added") or glossary_result.get("updated")
+        ):
+            save_glossary(glossary_data)
+
+    if (applied or corrected) and not args.dry_run:
         _save_after_edit(run_dir, rows)
 
     result = {
@@ -1189,18 +1637,35 @@ def cmd_decide(args: argparse.Namespace) -> int:
         "file": pretty_relative(Path(args.file).expanduser()),
         "dry_run": bool(args.dry_run),
         "applied": applied,
+        "corrected": corrected,
         "skipped": skipped,
         "failed": failed,
+        "glossary": {
+            "added": glossary_result.get("added") or [],
+            "updated": glossary_result.get("updated") or [],
+            "skipped": glossary_result.get("skipped") or [],
+        },
     }
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(
-            f"决策单 {pretty_relative(Path(args.file).expanduser())}：{len(items)} 条"
+            f"决策单 {pretty_relative(Path(args.file).expanduser())}："
+            f"{len(items)} decisions / {len(corrections)} corrections / "
+            f"{len(glossary_drafts)} glossary"
         )
         print(
-            f"  应用 {len(applied)} / 跳过 {len(skipped)}（已应用）/ 失败 {len(failed)}"
+            f"  待决应用 {len(applied)} / 倒查修正 {len(corrected)} / "
+            f"跳过 {len(skipped)}（已应用）/ 失败 {len(failed)}"
         )
+        added = glossary_result.get("added") or []
+        if added or glossary_result.get("updated"):
+            suffix = "（dry-run：未写入 glossary.json）" if args.dry_run else ""
+            print(
+                f"  术语草案：新增 {len(added)} / 更新 "
+                f"{len(glossary_result.get('updated') or [])}"
+                f"（draft；批准用 python scripts/glossary.py approve --id <id>）{suffix}"
+            )
         for item in failed[:20]:
             label = item["key"] or "（无 key）"
             print(f"  - {label}：{item['message']}（{item['code']}）")
@@ -1208,7 +1673,7 @@ def cmd_decide(args: argparse.Namespace) -> int:
             print(f"  …… 另有 {len(failed) - 20} 条失败")
         if args.dry_run:
             print("  dry-run：未写盘")
-        elif applied:
+        elif applied or corrected:
             print(f"  已写入 {pretty_relative(run_dir / 'review.csv')} 并更新摘要")
         if failed:
             print("  下一步：修正上面的条目后重新导出")
@@ -1381,6 +1846,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     pending = totals.get("pending", 0)
     rework = totals.get("rework", 0)
     vsummary = validation_summary(run_dir)
+    glossary_entries = glossary_approved(load_glossary())
+    glossary_errors: list[dict[str, Any]] = []
+    fresh_errors: list[dict[str, Any]] = []
+    zh_cn: dict[str, str] = {}
     print(f"{version_from_run_dir(run_dir)}：{len(rows)} 条")
     print(
         f"  pending {pending} / rework {rework} / accepted {totals.get('accepted', 0)} / "
@@ -1391,13 +1860,66 @@ def cmd_status(args: argparse.Namespace) -> int:
         f"{totals.get('queue:B', 0) + totals.get('queue:C', 0)}"
     )
     print(
-        f"  validation ERROR {vsummary['errors']} / WARN {vsummary['warnings']} / "
-        f"INFO {vsummary['infos']}"
+        f"  候选校验（validation.json）ERROR {vsummary['errors']} / "
+        f"WARN {vsummary['warnings']} / INFO {vsummary['infos']}"
     )
+    if not pending and not rework:
+        version = version_from_run_dir(run_dir)
+        vanilla = cached_vanilla(version)
+        zh_cn = vanilla.get("zh_cn") or {}
+        en_us = vanilla.get("en_us") or {}
+        values = []
+        for row in rows:
+            if (row.get("decision") or "") not in {"accepted", "edited"}:
+                continue
+            value = _row_final_value(row)
+            if value:
+                values.append(
+                    {
+                        "key": row["key"],
+                        "value": value,
+                        "en_us": row.get("en_us") or "",
+                    }
+                )
+        from glossary import check_values as _glossary_check_values
+
+        if zh_cn:
+            # validation.json describes the *candidates*.  Once every row is
+            # decided, status must re-check the values that would be written.
+            from validate import validate_values as _validate_values
+
+            main_data = load_main()
+            findings = _validate_values(
+                values,
+                zh_cn,
+                main_data,
+                known_keys=set(main_data) | set(zh_cn),
+                en_us=en_us,
+                glossary_entries=glossary_entries,
+            )
+            fresh_errors = [f for f in findings if f.get("severity") == "ERROR"]
+        else:
+            glossary_errors = [
+                finding
+                for finding in _glossary_check_values(glossary_entries, values, en_us)
+                if finding.get("severity") == "ERROR"
+            ]
+            fresh_errors = glossary_errors
+        if fresh_errors:
+            print(f"  最终值校验 ERROR {len(fresh_errors)} 条：")
+            for finding in fresh_errors[:5]:
+                print(
+                    f"  - {finding.get('key')}：{finding.get('code')} "
+                    f"{finding.get('message')}"
+                )
+        else:
+            print("  最终值校验：ERROR 0")
+            if vsummary["errors"]:
+                print("  （候选阶段的 ERROR 已在评审中修正）")
     if pending or rework:
         print("可 apply：否（还有未裁决条目）")
         return ExitCode.PENDING_REVIEW
-    if vsummary["errors"]:
+    if fresh_errors or (not fresh_errors and not zh_cn and vsummary["errors"]):
         print("可 apply：否（校验有 ERROR）")
         return ExitCode.VALIDATION_ERROR
     print("可 apply：是")
@@ -1429,6 +1951,9 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("--pending-only", action="store_true")
     listing.add_argument("--limit", type=int, default=0)
     listing.add_argument("--json", action="store_true")
+    listing.add_argument(
+        "--glossary", action="store_true", help="同时按术语表标出违约"
+    )
     listing.set_defaults(func=cmd_list)
 
     setter = subparsers.add_parser("set", parents=[common], help="设定最终值")
