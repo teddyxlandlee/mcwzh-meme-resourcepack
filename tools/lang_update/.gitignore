@@ -1,0 +1,12 @@
+node_modules/
+dist/
+data/
+coverage/
+*.log
+.env
+.env.local
+.DS_Store
+# 本机安装时使用的本地 store / 临时目录（不提交）
+.pnpm-store/
+.pnpm-home/
+.tmp/
