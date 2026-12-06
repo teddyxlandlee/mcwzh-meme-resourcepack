@@ -199,12 +199,12 @@ tools/lang_update/
 
 ```text
 pnpm install
-pnpm dev          # api: tsx watch src/server/index.ts; web: vite (5173, /api 代理到 4517)
+pnpm dev          # api: tsx watch src/server/index.ts; web: vite (51730, /api 代理到 45170)
 pnpm build        # vite build → dist/web; tsup → dist/server
-pnpm start        # 单进程 node dist/server/index.js，127.0.0.1:4517，同时服务 API + 前端
+pnpm start        # 单进程 node dist/server/index.js，127.0.0.1:45170，同时服务 API + 前端
 ```
 
-开发时浏览器打开 `http://127.0.0.1:5173`；生产时打开 `http://127.0.0.1:4517`。服务只绑定 `127.0.0.1`，不监听 `0.0.0.0`。
+开发时浏览器打开 `http://127.0.0.1:51730`；生产时打开 `http://127.0.0.1:45170`。服务只绑定 `127.0.0.1`，不监听 `0.0.0.0`。
 
 仓库根探测：从当前工作目录向上查找 `modules/meme_resourcepack/assets/minecraft/lang/zh_meme.json`；找到即作为 `repoRoot`，也允许 `REPO_ROOT` 显式覆盖。三个已发布语言文件缺失时，服务仍能启动并展示错误，但创建 diff 会返回 `REPO_FILES_MISSING`，提示“请从仓库目录启动”。
 
@@ -1266,7 +1266,7 @@ export interface BuildService {
 cd tools/lang_update
 pnpm install
 pnpm dev
-# 浏览器打开 http://127.0.0.1:5173
+# 浏览器打开 http://127.0.0.1:51730
 
 # 1. 输入 26.4-rc-1 → 抓取
 #    预期：状态 diffed；层计数 8654 / 221 / 878
@@ -1285,7 +1285,7 @@ pnpm dev
 
 # 5. 构建形态
 pnpm build && pnpm start
-#    单进程 127.0.0.1:4517 同时提供 API 与 SPA
+#    单进程 127.0.0.1:45170 同时提供 API 与 SPA
 ```
 
 可选（验证 `changed_*`）：显式归档 `26.4-pre-3` 为基线，再对 26.4-rc-1 点“重新计算差异”，`changed_zh/changed_en/removed` 应从 `null` 变成具体数字。**默认演示不做这一步**，以符合“没有基线就老实显示不清楚”。

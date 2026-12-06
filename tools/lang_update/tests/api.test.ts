@@ -130,7 +130,7 @@ describe('HTTP API', () => {
     const allowed = await app.inject({
       method: 'POST',
       url: '/api/runs',
-      headers: { origin: 'http://127.0.0.1:4517' },
+      headers: { origin: 'http://127.0.0.1:45170' },
       payload: { versionId: '26.4-rc-1' },
     });
     expect(allowed.statusCode).toBe(201);
