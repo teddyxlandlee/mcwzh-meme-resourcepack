@@ -330,8 +330,7 @@ export function EntryDrawer({
           {verdict !== null && verdict !== 'skip' && (
             <div className="overlay-fields">
               <div className="muted small">
-                覆盖层覆盖（可选）：留空时保留已发布值；没有值则按术语 / 安全词自动派生。
-                翻旧账修正仍压过这里的显式值。
+                覆盖层（可选）：留空时保留已发布值；没有旧值才从主值派生。sfc 默认不跟随 sfw。
               </div>
               <div className="form-grid">
                 <label className="form-row">
@@ -339,19 +338,30 @@ export function EntryDrawer({
                   <input
                     className="input"
                     value={sfwValue}
-                    placeholder="留空 = 保留 / 自动派生"
+                    placeholder="留空 = 保留 / 派生"
                     onChange={(event) => setSfwValue(event.target.value)}
                   />
                 </label>
-                <label className="form-row">
-                  <span>sfc 覆盖</span>
+                <div className="form-row">
+                  <div className="overlay-label">
+                    <span>sfc 覆盖</span>
+                    <button
+                      type="button"
+                      className="overlay-copy"
+                      disabled={busy || sfwValue.trim().length === 0}
+                      title="把当前 sfw 值复制到 sfc（只复制一次）"
+                      onClick={() => setSfcValue(sfwValue.trim())}
+                    >
+                      同 sfw
+                    </button>
+                  </div>
                   <input
                     className="input"
                     value={sfcValue}
-                    placeholder="留空 = 保留 / 自动派生"
+                    placeholder="留空 = 保留 / 派生，不复制 sfw"
                     onChange={(event) => setSfcValue(event.target.value)}
                   />
-                </label>
+                </div>
               </div>
             </div>
           )}
