@@ -1,5 +1,77 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-06T00:00:00.000Z",
-  "replacements": []
+  "orderMode": "auto",
+  "updatedAt": "2026-12-07T16:06:08.983Z",
+  "replacements": [
+    {
+      "from": "Bugjump",
+      "to": {
+        "sfw": null,
+        "sfc": "Mojang"
+      }
+    },
+    {
+      "from": "我tm谢谢",
+      "to": {
+        "sfw": null,
+        "sfc": "我谢谢"
+      }
+    },
+    {
+      "from": "啊我死了",
+      "to": {
+        "sfw": null,
+        "sfc": "失败了"
+      }
+    },
+    {
+      "from": "菊♂爆",
+      "to": {
+        "sfw": "举办",
+        "sfc": "举办"
+      }
+    },
+    {
+      "from": "亡魂",
+      "to": {
+        "sfw": null,
+        "sfc": "灵魂"
+      }
+    },
+    {
+      "from": "死亡",
+      "to": {
+        "sfw": null,
+        "sfc": "失败"
+      }
+    },
+    {
+      "from": "百度",
+      "to": {
+        "sfw": null,
+        "sfc": "搜索"
+      }
+    },
+    {
+      "from": "胸部",
+      "to": {
+        "sfw": null,
+        "sfc": "切斯特"
+      }
+    },
+    {
+      "from": "♂",
+      "to": {
+        "sfw": "",
+        "sfc": ""
+      }
+    },
+    {
+      "from": "死",
+      "to": {
+        "sfw": null,
+        "sfc": "失败"
+      }
+    }
+  ]
 }
