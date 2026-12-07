@@ -684,3 +684,21 @@ describe('M2.1 缓存兼容', () => {
     expect(fake.calls.length).toBe(calls);
   });
 });
+
+describe('M2.1 预算跳过重试', () => {
+  it('预算跳过批进入重跑范围；调高预算后可成功', async () => {
+    const setupResult = await setup({ budget: 0.000001, batchSize: 1, formatProfile: 'object' });
+    const fake = makeFakeFetch((call) => chatReply(JSON.stringify(suggestionsBody(call))));
+    const service = setupResult.service(fake.fetchImpl);
+    const first = await service.generate(setupResult.runId, { regenerate: true });
+    expect(first.skippedBudget).toBeGreaterThan(0);
+    expect(fake.calls).toHaveLength(0);
+
+    setSetting(setupResult.db, 'llm.roundBudgetUsd', '1');
+    const retried = await service.retryFailed(setupResult.runId, { regenerate: false });
+    expect(retried.attempted).toBe(first.skippedBudget);
+    expect(retried.failed).toBe(0);
+    expect(retried.succeeded).toBe(first.skippedBudget);
+    expect(fake.calls.length).toBeGreaterThan(0);
+  });
+});

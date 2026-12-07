@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import type {
   BulkAcceptResponse,
   GenerateResultDto,
   JobAcceptedResponse,
+  JobDto,
   LlmBatchesResponse,
   QueueResponse,
   ReviewEntryDto,
   RunDetailDto,
 } from '../../shared/domain';
 import { formatCount, formatDateTime, formatMoney } from '../../shared/money';
-import { apiGet, apiPost, errorText } from '../api/client';
+import { ApiRequestError, apiGet, apiPost, errorText } from '../api/client';
 import { AttemptDrawer } from '../components/AttemptDrawer';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EntryDrawer } from '../components/EntryDrawer';
@@ -32,6 +33,9 @@ export function ReviewPage() {
   const { runId = '' } = useParams<{ runId: string }>();
   const detail = useApi<RunDetailDto>(runId ? `/api/runs/${runId}` : null);
   const batches = useApi<LlmBatchesResponse>(runId ? `/api/runs/${runId}/batches` : null);
+  const activeJob = useApi<{ job: JobDto | null }>(
+    runId ? `/api/runs/${runId}/jobs/active` : null,
+  );
 
   const [category, setCategory] = useState('');
   const [term, setTerm] = useState('');
@@ -46,6 +50,7 @@ export function ReviewPage() {
 
   const [jobId, setJobId] = useState<string | null>(null);
   const stream = useJobStream(jobId);
+  const recoveredJobRef = useRef<string | null>(null);
   const [regenerate, setRegenerate] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkConfirmed, setBulkConfirmed] = useState(false);
@@ -81,12 +86,39 @@ export function ReviewPage() {
     batches.reload();
   }, [entries.reload, detail.reload, batches.reload]);
 
+  // 离开评审页后任务仍在后台跑；回来时重新接上 SSE，而不是让“生成”直接 409。
+  useEffect(() => {
+    const job = activeJob.data?.job;
+    if (!job) return;
+    if (recoveredJobRef.current === job.id) return;
+    recoveredJobRef.current = job.id;
+    if (jobId === null) setJobId(job.id);
+  }, [activeJob.data, jobId]);
+
+  useEffect(() => {
+    recoveredJobRef.current = null;
+  }, [runId]);
+
   useEffect(() => {
     if (stream.finished) {
       setJobId(null);
+      activeJob.reload();
       reload();
     }
-  }, [stream.finished, reload]);
+  }, [stream.finished, reload, activeJob.reload]);
+
+  const attachBusyJob = (error: unknown): boolean => {
+    if (
+      error instanceof ApiRequestError &&
+      error.code === 'RUN_BUSY' &&
+      typeof error.details?.jobId === 'string'
+    ) {
+      setJobId(error.details.jobId);
+      setNotice({ tone: 'info', text: '这个 run 已有任务在后台运行，已重新接上进度。' });
+      return true;
+    }
+    return false;
+  };
 
   const generate = async (): Promise<void> => {
     setNotice(null);
@@ -97,6 +129,7 @@ export function ReviewPage() {
       });
       setJobId(result.jobId);
     } catch (error) {
+      if (attachBusyJob(error)) return;
       setNotice({ tone: 'error', text: errorText(error) });
     }
   };
@@ -111,6 +144,7 @@ export function ReviewPage() {
       );
       setJobId(result.jobId);
     } catch (error) {
+      if (attachBusyJob(error)) return;
       setNotice({ tone: 'error', text: errorText(error) });
     } finally {
       setBatchRetryBusy(null);
@@ -127,6 +161,7 @@ export function ReviewPage() {
       );
       setJobId(result.jobId);
     } catch (error) {
+      if (attachBusyJob(error)) return;
       setNotice({ tone: 'error', text: errorText(error) });
     } finally {
       setBatchRetryBusy(null);
@@ -236,11 +271,12 @@ export function ReviewPage() {
         裁决模式：写操作只对你明确点名的行/批次生效。没有裁决 = 待办；写回要求零待办 + 零 error。
       </div>
 
-      {detail.data && detail.data.status !== 'diffed' && (
-        <div className="banner banner-warn">
-          该 run 尚未完成差异计算（当前状态 {detail.data.status}）。到总览页执行“抓取并计算差异”后再回来。
-        </div>
-      )}
+      {detail.data &&
+        ['created', 'fetching', 'fetched', 'diffing'].includes(detail.data.status) && (
+          <div className="banner banner-warn">
+            该 run 尚未完成差异计算（当前状态 {detail.data.status}）。到总览页执行“抓取并计算差异”后再回来。
+          </div>
+        )}
       {detail.error && <div className="banner banner-error">{detail.error}</div>}
       {notice && <div className={`banner banner-${notice.tone}`}>{notice.text}</div>}
 
@@ -260,7 +296,7 @@ export function ReviewPage() {
               type="button"
               className="btn btn-primary"
               onClick={() => void generate()}
-              disabled={stream.job?.status === 'running'}
+              disabled={stream.job?.status === 'running' || jobId !== null}
             >
               生成 AI 建议
             </button>
@@ -323,22 +359,29 @@ export function ReviewPage() {
             {batchSummary.unknownBatches > 0 && (
               <span className="chip chip-warn">{batchSummary.unknownBatches} 批消费未知</span>
             )}
-            {batchSummary.failed > 0 && (
+            {batchSummary.failed + batchSummary.skippedBudget > 0 && (
               <button
                 type="button"
                 className="btn btn-small"
-                disabled={batchRetryBusy !== null || stream.job?.status === 'running'}
+                disabled={batchRetryBusy !== null || stream.job?.status === 'running' || jobId !== null}
                 onClick={() => void retryFailed()}
               >
-                {batchRetryBusy === 'all' ? '启动中…' : `重跑全部失败批（${batchSummary.failed}）`}
+                {batchRetryBusy === 'all'
+                  ? '启动中…'
+                  : `重跑失败/预算跳过（${batchSummary.failed + batchSummary.skippedBudget}）`}
               </button>
+            )}
+            {batchSummary.skippedBudget > 0 && (
+              <span className="muted small">
+                预算未提高：{batchSummary.skippedBudget} 个预算跳过批可能再次跳过；建议先到设置页调高单轮预算。
+              </span>
             )}
           </div>
         )}
         {visibleBatches.length > 0 && (
           <details className="diff-details">
-            <summary>批次明细（失败批可单独重跑）</summary>
-            <div className="table-wrap">
+            <summary>批次明细（失败/预算跳过批可单独重跑）</summary>
+            <div className="table-wrap batch-table-wrap">
               <table className="table">
                 <thead>
                   <tr>
@@ -393,7 +436,7 @@ export function ReviewPage() {
                           <button
                             type="button"
                             className="btn btn-small"
-                            disabled={batchRetryBusy !== null || stream.job?.status === 'running'}
+                            disabled={batchRetryBusy !== null || stream.job?.status === 'running' || jobId !== null}
                             onClick={() => void retryBatch(batch.id)}
                           >
                             重跑

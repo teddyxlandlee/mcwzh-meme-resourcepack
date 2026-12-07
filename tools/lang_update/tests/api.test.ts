@@ -91,6 +91,23 @@ describe('HTTP API', () => {
     expect(patched.json().actorName).toBe('tester');
   });
 
+  it('run 的活动任务端点：评审页可重新接上后台任务', async () => {
+    if (!app || !services) throw new Error('app 未初始化');
+    const created = await createRun();
+    const runId = (created.json() as { run: { id: string } }).run.id;
+    services.db.run(
+      `INSERT INTO jobs (id, type, run_id, status, phase, progress, message, payload_json, created_at)
+       VALUES ('active-job-test', 'generate_run', ?, 'running', 'llm_batch', 0.5, '测试', '{}', ?)`,
+      [runId, '2026-12-07T05:00:00.000Z'],
+    );
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/runs/${runId}/jobs/active`,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().job.id).toBe('active-job-test');
+  });
+
   it('精确版本：缺失时 404 并给相近版本', async () => {
     const missing = await createRun('26.4-rc-2');
     expect(missing.statusCode).toBe(404);

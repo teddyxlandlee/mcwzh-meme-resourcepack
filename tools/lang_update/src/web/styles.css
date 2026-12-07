@@ -536,6 +536,18 @@ code,
   border-radius: 9px;
 }
 
+/* 批次明细可能很多：固定高度 + 纵向滚动，表头吸顶。 */
+.batch-table-wrap {
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.batch-table-wrap .table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;

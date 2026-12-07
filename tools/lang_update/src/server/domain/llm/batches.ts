@@ -618,7 +618,7 @@ export class LlmGenerationService {
     onProgress?: (update: { phase: string; progress: number; message: string }) => void,
   ): Promise<{ attempted: number; succeeded: number; failed: number }> {
     const rows = this.deps.db.all<{ id: string; batch_key: string }>(
-      "SELECT id, batch_key FROM llm_batches WHERE run_id = ? AND status = 'failed' AND superseded_by IS NULL ORDER BY created_at",
+      "SELECT id, batch_key FROM llm_batches WHERE run_id = ? AND status IN ('failed','skipped_budget') AND superseded_by IS NULL ORDER BY created_at",
       [runId],
     );
     const config = readLlmConfig(this.deps.db);
@@ -776,7 +776,7 @@ export class LlmGenerationService {
   } {
     const config = readLlmConfig(this.deps.db);
     const rows = this.deps.db.all<BatchRow>(
-      'SELECT * FROM llm_batches WHERE run_id = ? ORDER BY created_at ASC LIMIT ?',
+      'SELECT * FROM llm_batches WHERE run_id = ? ORDER BY created_at DESC, id DESC LIMIT ?',
       [runId, limit],
     );
     const items = rows.map(toBatchDto);

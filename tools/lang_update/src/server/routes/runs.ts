@@ -27,6 +27,13 @@ export async function registerRunRoutes(
     return runs.get(runId);
   });
 
+  /** 评审页刷新/离开后回来时，用它重新接上正在跑的任务，避免误报 RUN_BUSY。 */
+  app.get('/api/runs/:id/jobs/active', async (request) => {
+    const runId = (request.params as { id: string }).id;
+    runs.requireRun(runId);
+    return { job: runner.activeForRun(runId) };
+  });
+
   app.post('/api/runs/:id/fetch', async (request, reply) => {
     const runId = (request.params as { id: string }).id;
     runs.requireRun(runId);

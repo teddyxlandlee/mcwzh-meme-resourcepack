@@ -47,7 +47,7 @@ pnpm start          # 单进程 http://127.0.0.1:43779，同时提供 API 与 SP
 | `pnpm dev` | 同时启动 API（tsx watch）与 Vite |
 | `pnpm build` | 构建前端与服务端 |
 | `pnpm start` | 启动生产进程（默认 `127.0.0.1:43779`） |
-| `pnpm test` | Vitest（116 个用例） |
+| `pnpm test` | Vitest（118 个用例） |
 | `pnpm typecheck` | 服务端 + 前端严格 TypeScript 检查 |
 | `pnpm clean` | 删除 `dist/` 与 `data/` |
 
@@ -152,7 +152,7 @@ tools/lang_update/
 - **报告**：写回 + 复查报告、本轮汇总支持 Markdown / JSON 下载。
 - **术语影响面**：主文件 / sfw / sfc / 本轮候选 / 已裁决各命中多少条。
 - **打包**：调用仓库现有 `preset_build.js`（一次 8 个 zip），前置检查、日志捕获、产物扫描；跑完恢复被脚本改写的 `mappings/mapping.json`（原本不存在则删除）。
-- **调用日志与成本**：每次 LLM HTTP 调用落 `llm_attempts`（请求/原始响应/状态/tokens/费用/截断原因/时间戳）；失败批可“重跑全部失败批”，旧失败批会按当前 batchSize 重切。自动官方价只对 `https://api.deepseek.com`（含 `/v1`）生效；其他端点/未知模型显示“消费未知”，不 fallback 0。token 用千分位并排在费用前，金额统一标“估算”。
+- **调用日志与成本**：每次 LLM HTTP 调用落 `llm_attempts`（请求/原始响应/状态/tokens/费用/截断原因/时间戳）；失败/预算跳过批可“重跑失败/预算跳过”，旧批会按当前 batchSize 重切；预算未提高时预算跳过批会再次跳过。自动官方价只对 `https://api.deepseek.com`（含 `/v1`）生效；其他端点/未知模型显示“消费未知”，不 fallback 0。token 用千分位并排在费用前，金额统一标“估算”。
 - **前端引导**：步骤条与“下一步做什么”、任务可恢复（URL `?job=` + localStorage + SSE/轮询兜底）、基线入口常驻、写回阻断原因、成本可见。
 
 ## HTTP API 一览
@@ -216,12 +216,12 @@ tools/lang_update/
 ## 测试与验收
 
 ```bash
-pnpm test        # 116 个用例
+pnpm test        # 118 个用例
 pnpm typecheck
 pnpm build && pnpm start
 ```
 
-自动化测试覆盖（当前 116 项）：
+自动化测试覆盖（当前 118 项）：
 
 | 文件 | 覆盖 |
 |---|---|

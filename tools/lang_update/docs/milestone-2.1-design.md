@@ -542,7 +542,7 @@ interface LlmAttemptDto {
 | `tests/llm.test.ts`（缓存） | 预置 M2 格式缓存行 → 同 entries 命中 `cached=true`；改 `reasoningEffort`/`maxTokens` 不改变 key；旧 53 条 key 在重切后不再命中但不删除；`regenerate=true` 绕过 |
 | `tests/concurrency.test.ts` | 最大在飞请求数 ≤ N；预算预占不超支；3 个预占只允许 2 个通过；429 重试仍受并发限制；失败批不阻塞其他批；SQLite 无 busy 错误；进度按完成数 |
 | `tests/api.test.ts`（扩展） | settings 返回 `officialEndpoint/catalogUpdatedAt/concurrency/reasoningEffort/effectiveBatchSize`；PATCH reasoning 范围校验；批次 DTO 新字段；截断错误文案；报告“估算/未知”文案 |
-| 既有 105 个用例 + M2.1 新增 11 个 | 全部不回归（当前 116） |
+| 既有 105 个用例 + M2.1 新增 13 个 | 全部不回归（当前 118） |
 
 ### 8.2 手动验收
 
