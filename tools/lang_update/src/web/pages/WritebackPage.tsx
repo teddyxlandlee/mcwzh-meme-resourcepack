@@ -59,12 +59,21 @@ export function WritebackPage() {
   const [preview, setPreview] = useState<WritebackPreviewDto | null>(null);
   const [applyOpen, setApplyOpen] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  const [ignoreValidationErrors, setIgnoreValidationErrors] = useState(false);
   const [rollbackOpen, setRollbackOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null);
   const [applied, setApplied] = useState<WritebackApplyDto | null>(null);
 
   const latest = list.data?.latest ?? null;
+  const validationBlocker = preview?.blockers.find((blocker) => blocker.code === 'VALIDATION_ERRORS') ?? null;
+  const validationErrorCount =
+    typeof validationBlocker?.details?.count === 'number' ? validationBlocker.details.count : 0;
+  const otherBlockers = preview?.blockers.filter((blocker) => blocker.code !== 'VALIDATION_ERRORS') ?? [];
+  const canApply =
+    preview !== null &&
+    otherBlockers.length === 0 &&
+    (validationBlocker === null || ignoreValidationErrors);
 
   useEffect(() => {
     if (latest && latest.status !== 'preview') setPreview(null);
@@ -79,6 +88,7 @@ export function WritebackPage() {
     setBusy(true);
     setNotice(null);
     setApplied(null);
+    setIgnoreValidationErrors(false);
     try {
       const result = await apiPost<WritebackPreviewDto>(`/api/runs/${runId}/writeback/preview`, {});
       setPreview(result);
@@ -107,10 +117,12 @@ export function WritebackPage() {
       const result = await apiPost<WritebackApplyDto>(`/api/runs/${runId}/writeback/apply`, {
         writebackId: preview.writebackId,
         confirm: true,
+        ignoreValidationErrors,
       });
       setApplied(result);
       setApplyOpen(false);
       setConfirmed(false);
+      setIgnoreValidationErrors(false);
       setPreview(null);
       setNotice({
         tone: result.audit.status === 'ok' ? 'ok' : 'error',
@@ -200,11 +212,30 @@ export function WritebackPage() {
               ))}
             </div>
           )}
+          {validationBlocker && (
+            <div className="banner banner-warn">
+              <p>
+                校验 error 默认阻断写回。如果已逐条确认这些 error 不致命（例如占位符只是顺序不同），
+                可以显式忽略后继续；忽略会写进写回警告、报告与审计日志。
+              </p>
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={ignoreValidationErrors}
+                  onChange={(event) => setIgnoreValidationErrors(event.target.checked)}
+                />
+                我确认忽略 {validationErrorCount} 条校验 error 并继续写回
+              </label>
+            </div>
+          )}
+          {otherBlockers.length > 0 && (
+            <p className="muted small">待办、翻旧账冲突等其他阻断项必须处理，不能忽略。</p>
+          )}
           <div className="row gap">
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy || preview.blockers.length > 0}
+              disabled={busy || !canApply}
               onClick={() => {
                 setConfirmed(false);
                 setApplyOpen(true);
@@ -222,6 +253,11 @@ export function WritebackPage() {
       {applied && (
         <section className="card">
           <h2>写回结果</h2>
+          {applied.writeback.warnings.some((warning) => warning.code === 'validation_errors_ignored') && (
+            <div className="banner banner-warn">
+              本次写回人工忽略了校验 error；绕过记录已写入写回警告、报告与审计日志。
+            </div>
+          )}
           <AuditPanel writeback={applied.writeback} />
           <div className="row gap">
             <Link
@@ -369,6 +405,11 @@ export function WritebackPage() {
               写前会备份到 <code>data/backups/{preview.writebackId}/</code>；写后可撤回（仅最新一次、
               且文件未被外部改动）。
             </p>
+            {ignoreValidationErrors && validationBlocker && (
+              <p className="banner banner-warn">
+                已勾选忽略 {validationErrorCount} 条校验 error。写回会继续，但复查与报告会标注这次绕过。
+              </p>
+            )}
             <label className="checkbox">
               <input
                 type="checkbox"

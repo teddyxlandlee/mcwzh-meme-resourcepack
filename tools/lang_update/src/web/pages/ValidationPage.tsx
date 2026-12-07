@@ -67,7 +67,7 @@ export function ValidationPage() {
         <div>
           <h1>确定性校验</h1>
           <p className="page-sub">
-            占位符、§ 格式码、换行、空白、长度、术语六类死规矩；error 阻断写回。
+            占位符、§ 格式码、换行、空白、长度、术语六类死规矩；error 默认阻断写回，可在写回页显式忽略并留痕。
           </p>
         </div>
         <div className="head-actions">
@@ -84,6 +84,13 @@ export function ValidationPage() {
 
       {notice && <div className="banner banner-error">{notice}</div>}
       {validations.error && <div className="banner banner-error">{validations.error}</div>}
+      {summary && summary.error > 0 && (
+        <div className="banner banner-warn">
+          有 {summary.error} 条 error 默认阻断写回。若已逐条确认不致命，可去
+          <Link to={`/runs/${runId}/writeback`}>写回页</Link>
+          预演后显式勾选忽略（会写进报告与审计日志）；否则按下方问题逐条修正。
+        </div>
+      )}
       {stream.job && (
         <div className="job-panel">
           <div className="row gap">
@@ -99,7 +106,7 @@ export function ValidationPage() {
           <div className="stat-card stat-unknown">
             <div className="stat-label">严重 error</div>
             <div className="stat-value">{summary.error}</div>
-            <div className="stat-hint">阻断写回</div>
+            <div className="stat-hint">默认阻断，可显式忽略</div>
           </div>
           <div className="stat-card">
             <div className="stat-label">警告 warn</div>

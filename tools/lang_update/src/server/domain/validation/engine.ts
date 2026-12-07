@@ -16,6 +16,9 @@ import {
   type ValidationTerm,
 } from './types';
 
+/** 规则语义变化时递增，让已缓存的校验结果自动失效。 */
+export const VALIDATION_RULES_VERSION = 2;
+
 export const VALIDATION_RULES: LintRule[] = [
   emptyRule,
   placeholderRule,
@@ -103,6 +106,7 @@ export function computeValidationInputsHash(input: {
 }): string {
   return sha256Tagged(
     JSON.stringify({
+      rulesVersion: VALIDATION_RULES_VERSION,
       glossaryHash: input.glossaryHash,
       safeWordsHash: input.safeWordsHash,
       thresholds: {
@@ -119,7 +123,7 @@ export function computeValidationInputsHash(input: {
   );
 }
 
-/** 术语/阈值/安全词变化会让旧校验整体失效；按 run 缓存在 settings 里。 */
+/** 术语/阈值/安全词/规则版本变化会让旧校验整体失效；按 run 缓存在 settings 里。 */
 export function computeValidationContextHash(input: {
   glossaryHash: string;
   thresholds: LintThresholds;
@@ -127,6 +131,7 @@ export function computeValidationContextHash(input: {
 }): string {
   return sha256Tagged(
     JSON.stringify({
+      rulesVersion: VALIDATION_RULES_VERSION,
       glossaryHash: input.glossaryHash,
       safeWordsHash: input.safeWordsHash,
       thresholds: {

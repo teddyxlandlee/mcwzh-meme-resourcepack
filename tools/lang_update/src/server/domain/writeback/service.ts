@@ -4,6 +4,7 @@ import type {
   Layer,
   WritebackApplyDto,
   WritebackAudit,
+  WritebackBlocker,
   WritebackDto,
   WritebackInputs,
   WritebackPreviewDto,
@@ -140,7 +141,10 @@ export class WritebackService {
     };
   }
 
-  apply(runId: string, params: { writebackId: string; actor: string }): WritebackApplyDto {
+  apply(
+    runId: string,
+    params: { writebackId: string; actor: string; ignoreValidationErrors?: boolean },
+  ): WritebackApplyDto {
     const { db, config } = this.deps;
     const row = db.get<WritebackRow>('SELECT * FROM writebacks WHERE id = ? AND run_id = ?', [
       params.writebackId,
@@ -164,13 +168,36 @@ export class WritebackService {
         current: plan.inputs,
       });
     }
-    if (plan.blockers.length > 0) {
-      const first = plan.blockers[0]!;
+    // 临时逃生阀：只放行 VALIDATION_ERRORS；待办、修正冲突等仍必须处理。
+    const ignoredValidationErrors = params.ignoreValidationErrors
+      ? plan.blockers.find((blocker) => blocker.code === 'VALIDATION_ERRORS') ?? null
+      : null;
+    const blockers = ignoredValidationErrors
+      ? plan.blockers.filter((blocker) => blocker.code !== 'VALIDATION_ERRORS')
+      : plan.blockers;
+    if (blockers.length > 0) {
+      const first = blockers[0]!;
       throw new AppError(409, first.code, first.message, {
         writebackId: row.id,
-        blockers: plan.blockers,
+        blockers,
       });
     }
+    const ignoredDetails = ignoredValidationErrors?.details ?? {};
+    const ignoredCount =
+      typeof ignoredDetails.count === 'number' ? ignoredDetails.count : 0;
+    const ignoredSample = Array.isArray(ignoredDetails.sample)
+      ? ignoredDetails.sample.filter((key): key is string => typeof key === 'string')
+      : [];
+    const warnings: WritebackBlocker[] = ignoredValidationErrors
+      ? [
+          ...plan.warnings,
+          {
+            code: 'validation_errors_ignored',
+            message: `已人工忽略 ${ignoredCount} 条校验 error 并继续写回（临时绕过，已记入审计）`,
+            details: { count: ignoredCount, sample: ignoredSample },
+          },
+        ]
+      : plan.warnings;
 
     const backupRelDir = `backups/${row.id}`;
     const backupAbsDir = join(config.dataDir, backupRelDir);
@@ -224,8 +251,8 @@ export class WritebackService {
          WHERE id = ?`,
         [
           JSON.stringify(plan.stats),
-          JSON.stringify(plan.blockers),
-          JSON.stringify(plan.warnings),
+          JSON.stringify(blockers),
+          JSON.stringify(warnings),
           JSON.stringify(plan.inputs),
           JSON.stringify(outputSha1),
           backupRelDir,
@@ -242,6 +269,9 @@ export class WritebackService {
       stats: plan.stats,
       backupDir: backupRelDir,
       outputSha1,
+      ignoredValidationErrors: ignoredValidationErrors !== null,
+      validationErrorCount: ignoredCount,
+      validationErrorSample: ignoredSample,
     });
 
     const audit = runWritebackAudit({
@@ -253,6 +283,9 @@ export class WritebackService {
       plan,
       appliedTexts: written,
       appliedSha1: outputSha1,
+      ignoredValidationErrors: ignoredValidationErrors
+        ? { count: ignoredCount, sample: ignoredSample }
+        : null,
     });
     const auditNow = nowIso();
     if (audit.status === 'ok') {

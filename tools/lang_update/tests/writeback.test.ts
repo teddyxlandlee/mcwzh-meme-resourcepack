@@ -425,6 +425,58 @@ describe('写回阻断与安全', () => {
     expect(withError.blockers.map((blocker) => blocker.code)).toContain('VALIDATION_ERRORS');
   });
 
+  it('校验 error 可在人工确认后显式忽略：留警告、写审计、复查仍通过', async () => {
+    const context = createTestContext();
+    contexts.push(context);
+    const services = makeServices(context);
+    const runId = seedRun(context, {
+      main: {},
+      entries: [
+        { key: 'block.minecraft.packed_ice_bricks', category: 'new', en: 'Packed Ice Bricks', zh: '浮冰砖' },
+      ],
+    });
+    const deps = depsOf(context, services);
+    decide(deps, {
+      runId,
+      key: 'block.minecraft.packed_ice_bricks',
+      verdict: 'modify',
+      value: '浮冰砖 %s',
+      actor: 'tester',
+    });
+    const preview = services.writeback.preview(runId, 'tester');
+    expect(preview.blockers.map((blocker) => blocker.code)).toContain('VALIDATION_ERRORS');
+
+    expect(() =>
+      services.writeback.apply(runId, { writebackId: preview.writebackId, actor: 'tester' }),
+    ).toThrowError(/严重校验问题/);
+
+    const applied = services.writeback.apply(runId, {
+      writebackId: preview.writebackId,
+      actor: 'tester',
+      ignoreValidationErrors: true,
+    });
+    expect(applied.writeback.status).toBe('audited');
+    expect(applied.audit.status).toBe('ok');
+    expect(applied.writeback.blockers).toEqual([]);
+    const warning = applied.writeback.warnings.find(
+      (item) => item.code === 'validation_errors_ignored',
+    );
+    expect(warning?.message).toContain('1 条校验 error');
+    const termCheck = applied.audit.checks.find((check) => check.id === 'term_checks');
+    expect(termCheck?.status).toBe('ok');
+    expect(termCheck?.detail).toContain('已由人工显式忽略');
+
+    const auditRow = context.db.get<{ detail_json: string }>(
+      `SELECT detail_json FROM audit_log WHERE action = 'writeback.applied' ORDER BY id DESC LIMIT 1`,
+    );
+    const detail = JSON.parse(auditRow?.detail_json ?? '{}') as {
+      ignoredValidationErrors?: boolean;
+      validationErrorCount?: number;
+    };
+    expect(detail.ignoredValidationErrors).toBe(true);
+    expect(detail.validationErrorCount).toBe(1);
+  });
+
   it('应用：备份、审计通过、再预演幂等、撤回恢复文件', async () => {
     const context = createTestContext();
     contexts.push(context);

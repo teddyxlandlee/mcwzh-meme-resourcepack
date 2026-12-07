@@ -164,6 +164,11 @@ export const validationListQuerySchema = z.object({
 export const writebackApplySchema = z.object({
   writebackId: z.string().trim().min(1),
   confirm: z.literal(true),
+  /**
+   * 临时逃生阀：人工确认后忽略 `VALIDATION_ERRORS` 阻断。
+   * 只放行校验 error，不放行待办、修正冲突等其他阻断；会在写回警告、报告和审计日志里留痕。
+   */
+  ignoreValidationErrors: z.boolean().default(false),
 });
 
 export const writebackRollbackSchema = z.object({

@@ -35,7 +35,11 @@ export async function registerWritebackRoutes(
     runs.requireRun(runId);
     assertIdle(runId);
     const input = parseInput(writebackApplySchema, request.body);
-    return writeback.apply(runId, { writebackId: input.writebackId, actor: getActorName(db) });
+    return writeback.apply(runId, {
+      writebackId: input.writebackId,
+      actor: getActorName(db),
+      ignoreValidationErrors: input.ignoreValidationErrors,
+    });
   });
 
   app.post('/api/runs/:id/writeback/rollback', async (request) => {

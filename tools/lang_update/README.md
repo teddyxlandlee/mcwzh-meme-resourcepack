@@ -158,8 +158,8 @@ tools/lang_update/
 - **评审筛选**：关键词可限定在条目名 / 英文 / 官方中文 / AI 候选 / 我的裁决 / 当前值，或一次搜全部字段；按中文或英文搜一个核心词，能把被 key 字母序打散的派生词收拢到同一页。每页可选 20 / 50 / 100 条，偏好存在浏览器本地。
 - **查已发布**：评审页与抽屉里可直接搜当前已发布 main/sfw/sfc（宽弹窗，不丢评审状态），不用离开浏览器 grep；需要改值时再跳翻旧账页。
 - **批量接受 KEEP**：服务端逐条重算护栏（未裁决、候选 KEEP 或纯人工模式、非 error、覆盖层无值、非 `zh_without_en`），可整批撤回；重复执行幂等。
-- **确定性校验**：占位符、`§` 格式码、换行、空白、长度、术语逐层 + 空串；聚合 `error > warn > info > ok`，`error` 阻断写回。术语/阈值/安全词变化用 `inputs_hash` 让旧校验失效。
-- **写回**：预演只读并列出全部阻断/警告/统计/输入指纹；确认后备份 → 合并主文件（保序、新键插到同前缀之后、不删历史键）→ 重搭覆盖层（已有值一律保留）→ 原子写 → 立即复查（9 项检查）→ 可撤回。
+- **确定性校验**：占位符、`§` 格式码、换行、空白、长度、术语逐层 + 空串（英文非空时）；聚合 `error > warn > info > ok`，`error` 默认阻断写回。占位符只比较数量、类型和参数位置，中文语序不同（如 `%2$s %1$s` 对应 `%s %s`）不报错；`%s`/`%d` 类型错位仍报错。术语/阈值/安全词变化或校验规则版本升级用 `inputs_hash` 让旧校验失效。
+- **写回**：预演只读并列出全部阻断/警告/统计/输入指纹；确认后备份 → 合并主文件（保序、新键插到同前缀之后、不删历史键）→ 重搭覆盖层（已有值一律保留）→ 原子写 → 立即复查（9 项检查）→ 可撤回。校验 `error` 默认阻断；临时逃生阀是写回页显式勾选“忽略校验 error”，只放行 `VALIDATION_ERRORS`（待办、修正冲突等仍阻断），并在写回警告、报告和 `audit_log` 里留痕；复查的 `term_checks` 会标注“已由人工显式忽略”。
 - **翻旧账**：搜索当前已发布三层，行内改值保存为草稿修正，即时校验，随本轮写回生效并压过同一键裁决；写回后 applied，撤回后回到 draft。
 - **报告**：写回 + 复查报告、本轮汇总支持 Markdown / JSON 下载。
 - **术语影响面**：主文件 / sfw / sfc / 本轮候选 / 已裁决各命中多少条。
@@ -212,7 +212,7 @@ tools/lang_update/
 | POST | `/runs/:id/validate` | 全量校验（异步 job） |
 | GET | `/runs/:id/validations` | 校验清单（状态/关键词/分页） |
 | POST | `/runs/:id/writeback/preview` | 写回预演（统计/阻断/警告/指纹） |
-| POST | `/runs/:id/writeback/apply` | 正式写回（`confirm:true`） |
+| POST | `/runs/:id/writeback/apply` | 正式写回（`confirm:true`；可选 `ignoreValidationErrors:true` 显式忽略校验 error） |
 | POST | `/runs/:id/writeback/rollback` | 撤回最新写回（`confirm:true`） |
 | GET | `/runs/:id/writeback` | 最近写回与历史 |
 | GET | `/runs/:id/writeback/:writebackId` | 单次写回 |
@@ -251,13 +251,13 @@ pnpm build && pnpm start
 | `tests/glossary.test.ts` | 强制 draft、批准、hash 变化、乐观锁、冲突、删除规则、修订史、快照导入 |
 | `tests/queue.test.ts` | 惰性重算、筛选/分页、按键/英/中/候选/裁决/值选字段、violation、候选/裁决/校验读模型与三类计数 |
 | `tests/fetch.test.ts` | 假 HTTP + 小 zip：sha1/大小校验、只解压 `en_us`、asset index 取 `zh_cn`、缓存复用、失败阶段 |
-| `tests/validation.test.ts` | 占位符类型/数量/编号/顺序、`§` 序列、换行位置、首尾空格、NBSP、长度比、术语逐层、聚合、`inputs_hash` 失效 |
+| `tests/validation.test.ts` | 占位符类型/数量/编号（顺序可不同）、`§` 序列、换行位置、首尾空格、NBSP、长度比、术语逐层、聚合、`inputs_hash` 失效 |
 | `tests/decision.test.ts` | keep 解析、modify 必填、skip、乐观锁、打回、套用术语（浮冰→商 品 冰）、单键 sfw/sfc 覆盖、修订史候选快照、批量护栏/幂等/撤回、纯人工模式 |
 | `tests/llm.test.ts` | 三档降级与能力缓存、401 不降级、429 重试、坏 JSON 重试、batchSize/输出预算、截断识别、reasoning 默认关闭、官方/非官方计价、调用日志落库、失败批计费、失败批重切、缓存兼容、并发上限、旁证过滤/依据、旁证快照、缓存不计费、预算跳过、Key 脱敏 |
 | `tests/pricing.test.ts` | 官方端点白名单、第三方/别名不自动计价、峰谷时间 |
 | `tests/format.test.ts` | token 千分位、金额“估算/消费未知” |
 | `tests/pagination.test.ts` | 搜索式页码：少量全列、中间/首尾省略号、越界夹取 |
-| `tests/writeback.test.ts` | 保序/新键插入/不删历史键、已有覆盖值保留、裁决级 sfw/sfc 覆盖、覆盖冲突警告、术语→安全词派生、缺层变体跳过、阻断、备份、审计、幂等、PREVIEW_STALE、FILE_CHANGED、修正压过裁决 |
+| `tests/writeback.test.ts` | 保序/新键插入/不删历史键、已有覆盖值保留、裁决级 sfw/sfc 覆盖、覆盖冲突警告、术语→安全词派生、缺层变体跳过、阻断、校验 error 显式忽略与留痕、备份、审计、幂等、PREVIEW_STALE、FILE_CHANGED、修正压过裁决 |
 | `tests/audit.test.ts` | 重复键扫描、非法 JSON、CRLF、键数减少、无关键被改、九项检查全通过 |
 | `tests/legacy.test.ts` | 三层搜索、修正旧值冲突、即时校验、丢弃/重建、写回 applied、撤回回 draft |
 | `tests/build.test.ts` | 前置检查、假 spawn、日志、产物扫描、mapping.json 恢复/删除、失败不冒充成功、审计门槛 |

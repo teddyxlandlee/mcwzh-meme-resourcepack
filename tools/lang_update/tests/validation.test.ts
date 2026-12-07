@@ -39,12 +39,17 @@ describe('校验：占位符', () => {
     expect(missing.issues.some((issue) => issue.rule === 'placeholder')).toBe(true);
   });
 
-  it('无编号占位符顺序不一致 → error；编号引用错位 → error', () => {
-    const reordered = lint('%d 个苹果，%s', 'Hello %s, you have %d apples');
-    expect(reordered.issues.some((issue) => issue.rule === 'placeholder')).toBe(true);
+  it('占位符顺序可以不同，但同一参数位置的类型不能变', () => {
+    // 中英文语序不同：两个 %s 换序，或改用编号重排，都不应报错。
+    const swappedSameType = lint('%2$s %1$s', '%s %s');
+    expect(swappedSameType.status).toBe('ok');
 
-    const numbered = lint('%2$s hit %1$s', '%1$s hit %2$s');
-    expect(numbered.issues.some((issue) => issue.rule === 'placeholder')).toBe(true);
+    const numberedSwap = lint('%2$s hit %1$s', '%1$s hit %2$s');
+    expect(numberedSwap.status).toBe('ok');
+
+    // 无编号时换序会改变参数位置上的类型（%s 的位置变成 %d），仍然报错。
+    const reorderedTypes = lint('%d 个苹果，%s', 'Hello %s, you have %d apples');
+    expect(reorderedTypes.issues.some((issue) => issue.rule === 'placeholder')).toBe(true);
   });
 
   it('类型不一致（%s ↔ %d）→ error', () => {
@@ -96,10 +101,14 @@ describe('校验：长度与空值', () => {
     expect(tooLong.issues.some((issue) => issue.rule === 'length' && issue.message.includes('绝对'))).toBe(true);
   });
 
-  it('空串 → error', () => {
+  it('空串：英文非空 → error；英文本身为空 → 合法', () => {
     const empty = lint('', 'Hello');
     expect(empty.status).toBe('error');
     expect(empty.issues.some((issue) => issue.rule === 'empty')).toBe(true);
+
+    const intentional = lint('', '');
+    expect(intentional.status).toBe('ok');
+    expect(intentional.issues.some((issue) => issue.rule === 'empty')).toBe(false);
   });
 });
 

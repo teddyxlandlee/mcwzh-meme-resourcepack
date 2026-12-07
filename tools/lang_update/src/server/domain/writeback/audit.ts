@@ -67,6 +67,8 @@ export interface AuditContext {
   plan: WritebackPlan;
   appliedTexts: Record<Layer, string>;
   appliedSha1: Record<Layer, string>;
+  /** 写回时人工勾选忽略的校验 error 数量；有值时 term_checks 不再因此判 fail。 */
+  ignoredValidationErrors?: { count: number; sample: string[] } | null;
 }
 
 function check(id: string, ok: boolean, detail: string): WritebackAuditCheck {
@@ -238,13 +240,24 @@ export function runWritebackAudit(context: AuditContext): WritebackAudit {
     `SELECT key FROM legacy_corrections WHERE run_id = ? AND status = 'applied' AND validation_status = 'error'`,
     [context.runId],
   );
+  const termErrorCount = termErrors.length + correctionErrors.length;
+  const ignoredValidationCount = context.ignoredValidationErrors?.count ?? 0;
+  const termCheckOk = termErrorCount === 0 || ignoredValidationCount > 0;
   checks.push(
     check(
       'term_checks',
-      termErrors.length === 0 && correctionErrors.length === 0,
-      termErrors.length + correctionErrors.length === 0
+      termCheckOk,
+      termErrorCount === 0
         ? '本轮触达键无术语/校验 error'
-        : [...termErrors, ...correctionErrors].slice(0, 20).map((row) => row.key).join(', '),
+        : ignoredValidationCount > 0
+          ? `${termErrorCount} 条校验 error 已由人工显式忽略并继续写回：${[
+              ...termErrors,
+              ...correctionErrors,
+            ]
+              .slice(0, 20)
+              .map((row) => row.key)
+              .join(', ')}`
+          : [...termErrors, ...correctionErrors].slice(0, 20).map((row) => row.key).join(', '),
     ),
   );
 
