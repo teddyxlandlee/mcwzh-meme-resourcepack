@@ -17,6 +17,8 @@ export interface GlossaryFormValues {
 interface GlossaryFormProps {
   open: boolean;
   initial: GlossaryEntryDto | null;
+  /** “存为术语”预填；只在新建时使用。 */
+  prefill?: Partial<GlossaryFormValues> | null;
   busy: boolean;
   onCancel: () => void;
   onSubmit: (values: GlossaryFormValues) => void;
@@ -52,7 +54,7 @@ export function toCreateInput(values: GlossaryFormValues): GlossaryCreateInput {
   };
 }
 
-export function GlossaryForm({ open, initial, busy, onCancel, onSubmit }: GlossaryFormProps) {
+export function GlossaryForm({ open, initial, prefill, busy, onCancel, onSubmit }: GlossaryFormProps) {
   const [values, setValues] = useState<GlossaryFormValues>(EMPTY);
 
   useEffect(() => {
@@ -70,9 +72,9 @@ export function GlossaryForm({ open, initial, busy, onCancel, onSubmit }: Glossa
         matchMode: initial.matchMode,
       });
     } else {
-      setValues(EMPTY);
+      setValues({ ...EMPTY, ...(prefill ?? {}) });
     }
-  }, [open, initial]);
+  }, [open, initial, prefill]);
 
   if (!open) return null;
 

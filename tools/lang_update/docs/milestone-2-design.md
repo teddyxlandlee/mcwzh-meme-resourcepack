@@ -1,6 +1,6 @@
 # 里程碑 2 设计草案：AI 提案 / 人工裁决 / 校验 / 写回 / 复查 / 打包
 
-> 状态：**待确认；确认前不写实现代码。**
+> 状态：**已实现并通过自动化验收（2026-12-06）；行为以代码与 [README](../README.md) 为准。**
 >
 > 依据：
 > - [`lang-update-spa-handoff.md`](./lang-update-spa-handoff.md)（约束与验收来源）
@@ -8,6 +8,19 @@
 > - [`milestone-1-design.md`](./milestone-1-design.md)（已实现的只读底座：抓取、五类差异、术语表、只读队列）
 >
 > 本文是 M2 的设计契约，回答四件事：**这次多出哪些表、AI 怎么提案、人怎么裁决、写回怎么做才安全**。第一里程碑已经落地的抓取/差异/术语/只读队列不在本文重复，只写扩展点。
+
+
+### 实现说明（2026-12-06 落地时确认）
+
+1. `safe-words.json` 的条目结构确定为 `{ "from": string, "to": { "sfw": string|null, "sfc": string|null } }`；某层为 null 表示该层不替换。
+2. 术语缺某层变体时**跳过该术语、继续通用安全词**；校验的术语规则同样按“有变体才要求”执行（main 始终要求 `zhMeme`）。
+3. 覆盖层已有值一律保留；这些“保留但未写出”的值**不参与**本轮六类校验与 error 阻断，只用 `overlay_kept` 警告提示。
+4. 写回预演的 `diffs` 每层最多返回 200 条并带 `truncated`；完整清单通过写回报告导出。
+5. 术语影响面默认取最新 run，并支持可选 `?runId=`。
+6. `llm_capabilities` 额外增加内部列 `tested_json`，用于区分“从未探测”与“探测后不支持”，避免把未探测档位误判为不支持。
+7. 写后复查拆成 9 项：`parseable` / `file_style` / `duplicate_keys` / `main_key_count` / `expected_values` / `overlay_values` / `untouched_keys` / `idempotent` / `term_checks`。
+8. `MODIFY` 因无旁证降级 `REVIEW` 时保留建议值供人参考；仅 `KEEP`/`SKIP` 的值清空。
+9. 生成任务即使有批次失败也返回 `succeeded`，结果带 `failed` 与 `unsupportedFormats`；写回/打包仍要求零待办、零 error、审计通过。
 
 ---
 

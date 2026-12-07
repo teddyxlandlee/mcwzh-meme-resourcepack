@@ -1,9 +1,9 @@
 {
   "name": "meme-resourcepack-lang-update",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "语言更新工作台（里程碑 1：版本抓取 / 五类差异 / 术语表 / 只读评审队列）",
+  "description": "语言更新工作台（里程碑 2：AI 提案 / 人工裁决 / 校验 / 写回 / 复查 / 翻旧账 / 打包）",
   "engines": {
     "node": ">=22.5"
   },

@@ -77,7 +77,7 @@ describe('HTTP API', () => {
 
     const capabilities = await app.inject({ method: 'GET', url: '/api/capabilities' });
     expect(capabilities.json().matchers).toEqual(['exact']);
-    expect(capabilities.json().features.reviewQueue).toBe('read_only');
+    expect(capabilities.json().features.reviewQueue).toBe('ok');
 
     const settings = await app.inject({ method: 'GET', url: '/api/settings' });
     expect(settings.json().actorName).toBe('local');
@@ -161,12 +161,22 @@ describe('HTTP API', () => {
     expect(entries.statusCode).toBe(200);
     expect(entries.json().total).toBe(3);
 
-    const readOnly = await app.inject({
+    const decided = await app.inject({
       method: 'PATCH',
       url: `/api/runs/${runId}/entries/block.minecraft.chiseled_packed_ice`,
-      payload: { verdict: 'KEEP' },
+      payload: { verdict: 'keep' },
     });
-    expect(readOnly.statusCode).toBe(404);
+    expect(decided.statusCode).toBe(200);
+    expect(decided.json().decision.verdict).toBe('keep');
+    expect(decided.json().entry.decision.verdict).toBe('keep');
+
+    const reworked = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/entries/block.minecraft.chiseled_packed_ice/rework`,
+      payload: {},
+    });
+    expect(reworked.statusCode).toBe(200);
+    expect(reworked.json().removed).toBe(true);
 
     // 已结束任务的 SSE 会先推 snapshot 再推 done 后关闭。
     const sse = await app.inject({
@@ -310,21 +320,44 @@ describe('HTTP API', () => {
     expect(detailAgain.json().stats.categories.changed_zh).toBeNull();
   });
 
-  it('占位接口返回 501，错误结构统一', async () => {
+  it('里程碑 2 端点走真实实现，错误码不再 501', async () => {
     if (!app) throw new Error('app 未初始化');
     const created = await createRun();
     const runId = created.json().run.id as string;
 
-    for (const path of ['generate', 'writeback/preview', 'writeback/apply', 'writeback/rollback', 'build']) {
-      const response = await app.inject({
-        method: 'POST',
-        url: `/api/runs/${runId}/${path}`,
-        payload: {},
-      });
-      expect(response.statusCode).toBe(501);
-      expect(response.json().error.code).toBe('NOT_IMPLEMENTED');
-      expect(response.json().error.details.plannedIn).toBe('milestone-2');
-    }
+    const generate = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/generate`,
+      payload: {},
+    });
+    expect(generate.statusCode).toBe(409);
+    expect(generate.json().error.code).toBe('LLM_NOT_CONFIGURED');
+
+    const preview = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/writeback/preview`,
+      payload: {},
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json().blockers.map((blocker: { code: string }) => blocker.code)).toContain(
+      'NOTHING_TO_WRITEBACK',
+    );
+
+    const apply = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/writeback/apply`,
+      payload: { writebackId: 'missing', confirm: true },
+    });
+    expect(apply.statusCode).toBe(404);
+    expect(apply.json().error.code).toBe('WRITEBACK_NOT_FOUND');
+
+    const build = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/build`,
+      payload: { target: 'preset-all', confirm: true },
+    });
+    expect(build.statusCode).toBe(409);
+    expect(build.json().error.code).toBe('BUILD_PREREQUISITE');
 
     const unknown = await app.inject({ method: 'GET', url: '/api/does-not-exist' });
     expect(unknown.statusCode).toBe(404);
@@ -352,5 +385,223 @@ describe('HTTP API', () => {
     });
     expect(detail.json().status).toBe('failed');
     expect(detail.json().error.code).toBe('UPSTREAM_ERROR');
+  });
+});
+
+describe('里程碑 2 API', () => {
+  it('单条裁决 / 修订史 / 打回 / 套用术语', async () => {
+    if (!app) throw new Error('app 未初始化');
+    const created = await createRun();
+    const runId = created.json().run.id as string;
+    await startFetch(runId);
+
+    const key = 'block.minecraft.packed_ice_bricks';
+    const decided = await app.inject({
+      method: 'PATCH',
+      url: `/api/runs/${runId}/entries/${encodeURIComponent(key)}`,
+      payload: { verdict: 'keep', note: '跟官方' },
+    });
+    expect(decided.statusCode).toBe(200);
+    expect(decided.json().decision.finalValue).toBe('浮冰砖');
+    expect(decided.json().entry.validation).not.toBeNull();
+
+    const revisions = await app.inject({
+      method: 'GET',
+      url: `/api/runs/${runId}/entries/${encodeURIComponent(key)}/revisions`,
+    });
+    expect(revisions.json().items[0].action).toBe('decided');
+
+    // 术语：新建 + 批准；读取队列时惰性重算命中。
+    const term = await app.inject({
+      method: 'POST',
+      url: '/api/glossary',
+      payload: {
+        en: 'Packed Ice',
+        zhCn: '浮冰',
+        zhMeme: '商 品 冰',
+        aliases: [],
+        severity: 'error',
+      },
+    });
+    const glossaryId = term.json().entry.id as string;
+    await app.inject({
+      method: 'POST',
+      url: `/api/glossary/${glossaryId}/approve`,
+      payload: { expectedRevision: 1 },
+    });
+    const queue = await app.inject({ method: 'GET', url: `/api/runs/${runId}/entries?pageSize=10` });
+    expect(queue.statusCode).toBe(200);
+
+    const appliedTerm = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/entries/${encodeURIComponent(key)}/apply-term`,
+      payload: {},
+    });
+    expect(appliedTerm.statusCode).toBe(200);
+    expect(appliedTerm.json().value).toBe('商 品 冰砖');
+
+    const reworked = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/entries/${encodeURIComponent(key)}/rework`,
+      payload: { note: '重来' },
+    });
+    expect(reworked.json().removed).toBe(true);
+  });
+
+  it('批量接受 / 撤回 / 纯人工模式', async () => {
+    if (!app) throw new Error('app 未初始化');
+    const created = await createRun();
+    const runId = created.json().run.id as string;
+    await startFetch(runId);
+
+    const bulk = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/entries/bulk-accept`,
+      payload: { filter: { sort: 'category' }, maxCount: 200, confirm: true },
+    });
+    expect(bulk.statusCode).toBe(200);
+    expect(bulk.json().accepted).toBeGreaterThan(0);
+
+    const batches = await app.inject({
+      method: 'GET',
+      url: `/api/runs/${runId}/entries/bulk-accept`,
+    });
+    expect(batches.json().items[0].undoneAt).toBeNull();
+
+    const undo = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/entries/bulk-accept/${bulk.json().batchId as string}/undo`,
+      payload: {},
+    });
+    expect(undo.json().removed).toBe(bulk.json().accepted);
+
+    const twice = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/entries/bulk-accept/${bulk.json().batchId as string}/undo`,
+      payload: {},
+    });
+    expect(twice.statusCode).toBe(409);
+  });
+
+  it('全量校验任务 / 校验清单', async () => {
+    if (!app) throw new Error('app 未初始化');
+    const created = await createRun();
+    const runId = created.json().run.id as string;
+    await startFetch(runId);
+
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/runs/${runId}/entries/${encodeURIComponent('block.minecraft.packed_ice_bricks')}`,
+      payload: { verdict: 'modify', value: '商 品 冰砖' },
+    });
+
+    const accepted = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/validate`,
+      payload: {},
+    });
+    expect(accepted.statusCode).toBe(202);
+    const job = await waitForJob(accepted.json().jobId as string);
+    expect(job.status).toBe('succeeded');
+
+    const list = await app.inject({
+      method: 'GET',
+      url: `/api/runs/${runId}/validations?pageSize=10`,
+    });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().summary.pending).toBeGreaterThan(0);
+    expect(list.json().items.length).toBeGreaterThan(0);
+  });
+
+  it('写回预演 / 报告导出 / 翻旧账 CRUD / 术语影响面 / 设置', async () => {
+    if (!app) throw new Error('app 未初始化');
+    const created = await createRun();
+    const runId = created.json().run.id as string;
+    await startFetch(runId);
+
+    const preview = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/writeback/preview`,
+      payload: {},
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json().blockers.map((blocker: { code: string }) => blocker.code)).toContain(
+      'NOTHING_TO_WRITEBACK',
+    );
+
+    const report = await app.inject({ method: 'GET', url: `/api/runs/${runId}/report?format=md` });
+    expect(report.statusCode).toBe(200);
+    expect(report.headers['content-type']).toContain('text/markdown');
+
+    const legacy = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/legacy`,
+      payload: { layer: 'main', key: 'block.minecraft.packed_ice', afterValue: '商 品 冰', note: '翻旧账' },
+    });
+    expect(legacy.statusCode).toBe(201);
+    const correctionId = legacy.json().correction.id as string;
+
+    const corrections = await app.inject({
+      method: 'GET',
+      url: `/api/runs/${runId}/legacy/corrections`,
+    });
+    expect(corrections.json().items).toHaveLength(1);
+
+    const patched = await app.inject({
+      method: 'PATCH',
+      url: `/api/runs/${runId}/legacy/${correctionId}`,
+      payload: { afterValue: '商 品 冰（改）' },
+    });
+    expect(patched.json().correction.afterValue).toBe('商 品 冰（改）');
+
+    const search = await app.inject({ method: 'GET', url: `/api/runs/${runId}/legacy?q=packed_ice` });
+    expect(search.statusCode).toBe(200);
+    expect(search.json().total).toBeGreaterThan(0);
+
+    const discarded = await app.inject({
+      method: 'DELETE',
+      url: `/api/runs/${runId}/legacy/${correctionId}`,
+    });
+    expect(discarded.json().discarded).toBe(true);
+
+    const term = await app.inject({
+      method: 'POST',
+      url: '/api/glossary',
+      payload: { en: 'Packed Ice', zhCn: '浮冰', zhMeme: '商 品 冰', aliases: [] },
+    });
+    const impact = await app.inject({
+      method: 'GET',
+      url: `/api/glossary/${term.json().entry.id as string}/impact`,
+    });
+    expect(impact.statusCode).toBe(200);
+    expect(impact.json().main).toBeGreaterThan(0);
+    expect(impact.json().runId).toBe(runId);
+
+    const settings = await app.inject({ method: 'GET', url: '/api/settings' });
+    expect(settings.statusCode).toBe(200);
+    expect(settings.json().llm.apiKeySet).toBe(false);
+    expect(settings.json().llm.baseUrl).toBe('');
+    expect(settings.json().validation.maxChars).toBe(200);
+    expect(settings.json().safeWords).toBeDefined();
+    expect(settings.json().build.prerequisites.length).toBeGreaterThan(0);
+
+    const cleared = await app.inject({ method: 'DELETE', url: '/api/settings/llm/capabilities' });
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json().items).toEqual([]);
+  });
+
+  it('打包前置条件缺失返回具体路径', async () => {
+    if (!app) throw new Error('app 未初始化');
+    const created = await createRun();
+    const runId = created.json().run.id as string;
+    await startFetch(runId);
+    const build = await app.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/build`,
+      payload: { target: 'preset-all', confirm: true },
+    });
+    expect(build.statusCode).toBe(409);
+    expect(build.json().error.code).toBe('BUILD_PREREQUISITE');
+    expect(build.json().error.details.missing).toContain('preset_build.js');
   });
 });

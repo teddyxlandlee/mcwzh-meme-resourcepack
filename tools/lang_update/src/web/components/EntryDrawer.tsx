@@ -1,5 +1,15 @@
-import type { QueueItem } from '../../shared/domain';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import type {
+  ApplyTermResponse,
+  DecisionRevisionDto,
+  DecisionVerdict,
+  ReviewEntryDto,
+} from '../../shared/domain';
+import { apiGet, apiPatch, apiPost, errorText } from '../api/client';
 import { FLAG_LABELS, StatusBadge } from './StatusBadge';
+import { ValidationList } from './ValidationList';
+import { VerdictButtons } from './VerdictButtons';
 
 function Field({ label, value }: { label: string; value: string | null }) {
   return (
@@ -24,8 +34,144 @@ const CHECK_LABELS: Record<string, { label: string; tone: string }> = {
   no_value: { label: '无值', tone: 'neutral' },
 };
 
-export function EntryDrawer({ item, onClose }: { item: QueueItem | null; onClose: () => void }) {
+const REVISION_ACTION: Record<string, string> = {
+  decided: '裁决',
+  reworked: '打回',
+  bulk_accepted: '批量接受',
+  bulk_undone: '批量撤回',
+};
+
+export function EntryDrawer({
+  item,
+  runId,
+  onClose,
+  onChanged,
+}: {
+  item: ReviewEntryDto | null;
+  runId: string;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const [verdict, setVerdict] = useState<DecisionVerdict | null>(null);
+  const [value, setValue] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [revisions, setRevisions] = useState<DecisionRevisionDto[] | null>(null);
+  const [termReplacements, setTermReplacements] = useState<ApplyTermResponse['replacements'] | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!item) return;
+    setVerdict(item.decision?.verdict ?? null);
+    setValue(item.decision?.finalValue ?? item.values.main ?? item.zh ?? item.en ?? '');
+    setNote(item.decision?.note ?? '');
+    setError(null);
+    setNotice(null);
+    setRevisions(null);
+    setTermReplacements(null);
+  }, [item?.key, item?.decision?.revision, item?.decision?.verdict]);
+
   if (!item) return null;
+
+  const previewValue =
+    verdict === 'keep'
+      ? (item.zh ?? item.en ?? '')
+      : verdict === 'modify'
+        ? value
+        : verdict === 'skip'
+          ? null
+          : null;
+
+  const save = async (): Promise<void> => {
+    if (verdict === null) {
+      setError('请先选择一种裁决。');
+      return;
+    }
+    if (verdict === 'modify' && value.trim().length === 0) {
+      setError('改写必须给出非空值。');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiPatch(`/api/runs/${runId}/entries/${encodeURIComponent(item.key)}`, {
+        verdict,
+        value: verdict === 'modify' ? value : undefined,
+        note: note.trim().length > 0 ? note.trim() : null,
+        expectedRevision: item.decision?.revision,
+      });
+      setNotice('裁决已保存，并已完成该条校验。');
+      onChanged();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rework = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPost(`/api/runs/${runId}/entries/${encodeURIComponent(item.key)}/rework`, {
+        note: note.trim().length > 0 ? note.trim() : null,
+      });
+      setNotice('已打回待办。');
+      onChanged();
+      onClose();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyTerm = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await apiPost<ApplyTermResponse>(
+        `/api/runs/${runId}/entries/${encodeURIComponent(item.key)}/apply-term`,
+        {},
+      );
+      setVerdict('modify');
+      setValue(result.value);
+      setTermReplacements(result.replacements);
+      setNotice('已套用术语，确认后再保存为裁决。');
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loadRevisions = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await apiGet<{ items: DecisionRevisionDto[] }>(
+        `/api/runs/${runId}/entries/${encodeURIComponent(item.key)}/revisions?limit=50`,
+      );
+      setRevisions(result.items);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const termQuery = new URLSearchParams({
+    prefill: '1',
+    en: item.en ?? '',
+    zhCn: item.zh ?? '',
+    zhMeme: previewValue ?? item.values.main ?? '',
+  });
+
   return (
     <div className="drawer-backdrop" onClick={onClose}>
       <aside className="drawer" onClick={(event) => event.stopPropagation()}>
@@ -42,6 +188,31 @@ export function EntryDrawer({ item, onClose }: { item: QueueItem | null; onClose
           </button>
         </div>
 
+        {error && <div className="banner banner-error">{error}</div>}
+        {notice && <div className="banner banner-ok">{notice}</div>}
+
+        <section className="drawer-section">
+          <h3>AI 建议</h3>
+          {item.candidate ? (
+            <>
+              <Field label="结论" value={item.candidate.verdict} />
+              <Field label="建议值" value={item.candidate.value} />
+              <Field
+                label="自评分"
+                value={item.candidate.confidence === null ? null : item.candidate.confidence.toFixed(2)}
+              />
+              <Field label="旁证" value={item.candidate.evidenceKeys.join('\n') || null} />
+              <Field label="风险" value={item.candidate.risks.join('、') || null} />
+              <Field
+                label="来源"
+                value={`${item.candidate.model} · ${item.candidate.promptVersion}${item.candidate.cached ? ' · 旧结果' : ''}`}
+              />
+            </>
+          ) : (
+            <p className="muted">还没有 AI 候选（纯人工模式也能完成评审）。</p>
+          )}
+        </section>
+
         <section className="drawer-section">
           <h3>本轮取值</h3>
           <Field label="英文" value={item.en} />
@@ -54,19 +225,71 @@ export function EntryDrawer({ item, onClose }: { item: QueueItem | null; onClose
         </section>
 
         <section className="drawer-section">
-          <h3>类别解释</h3>
-          {item.flags.length === 0 ? (
-            <p className="muted">无附加标记。</p>
-          ) : (
-            <ul className="flag-list">
-              {item.flags.map((flag) => (
-                <li key={flag}>
-                  <code>{flag}</code>
-                  <span>{FLAG_LABELS[flag] ?? '（未解释的标记）'}</span>
+          <h3>裁决</h3>
+          <VerdictButtons value={verdict} onChange={setVerdict} disabled={busy} />
+          {verdict === 'modify' && (
+            <label className="form-row">
+              <span>最终值（会写入主文件）</span>
+              <textarea
+                className="textarea"
+                rows={3}
+                value={value}
+                onChange={(event) => setValue(event.target.value)}
+              />
+            </label>
+          )}
+          <label className="form-row">
+            <span>备注</span>
+            <input
+              className="input"
+              value={note}
+              placeholder="例如：术语统一 / 纯技术键"
+              onChange={(event) => setNote(event.target.value)}
+            />
+          </label>
+          <div className="field-row">
+            <span className="field-label">将写入主文件</span>
+            <span className="field-value">
+              {previewValue === null ? <span className="muted">（本轮不写）</span> : previewValue}
+            </span>
+          </div>
+          <div className="row gap-small">
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void save()}>
+              {busy ? '处理中…' : '保存裁决'}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void applyTerm()}>
+              套用术语
+            </button>
+            <button type="button" className="btn" disabled={busy || !item.decision} onClick={() => void rework()}>
+              打回待办
+            </button>
+            <Link className="btn" to={`/glossary?${termQuery.toString()}`}>
+              存为术语
+            </Link>
+            <button type="button" className="btn" disabled={busy} onClick={() => void loadRevisions()}>
+              裁决修订史
+            </button>
+          </div>
+          {termReplacements && termReplacements.length > 0 && (
+            <ul className="plain-list small">
+              {termReplacements.map((replacement) => (
+                <li key={`${replacement.glossaryId}-${replacement.from}`}>
+                  <code>{replacement.from}</code> → <code>{replacement.to}</code>
                 </li>
               ))}
             </ul>
           )}
+          {item.decision && (
+            <p className="muted small">
+              当前裁决：{item.decision.verdict} · r{item.decision.revision} · {item.decision.actor}
+              {item.decision.batchId ? ' · 批量接受' : ''}
+            </p>
+          )}
+        </section>
+
+        <section className="drawer-section">
+          <h3>校验</h3>
+          <ValidationList validation={item.validation} />
         </section>
 
         <section className="drawer-section">
@@ -101,7 +324,45 @@ export function EntryDrawer({ item, onClose }: { item: QueueItem | null; onClose
           )}
         </section>
 
-        <p className="readonly-note">第一里程碑只读：裁决、批量接受、搜索替换将在下一里程碑开放。</p>
+        {item.flags.length > 0 && (
+          <section className="drawer-section">
+            <h3>类别标记</h3>
+            <ul className="flag-list">
+              {item.flags.map((flag) => (
+                <li key={flag}>
+                  <code>{flag}</code>
+                  <span>{FLAG_LABELS[flag] ?? '（未解释的标记）'}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {revisions && (
+          <section className="drawer-section">
+            <h3>裁决修订史</h3>
+            {revisions.length === 0 && <p className="muted">还没有修订记录。</p>}
+            <ul className="revision-list">
+              {revisions.map((revision) => (
+                <li key={revision.id}>
+                  <div className="row gap">
+                    <span className="mono">{REVISION_ACTION[revision.action] ?? revision.action}</span>
+                    <span className="muted">r{revision.revision}</span>
+                    <span className="muted">{new Date(revision.createdAt).toLocaleString('zh-CN')}</span>
+                    <span className="muted">{revision.actor ?? '—'}</span>
+                  </div>
+                  {revision.before && revision.after && (
+                    <div className="small">
+                      {revision.before.verdict} → {revision.after.verdict} · 值：
+                      {revision.after.finalValue ?? '（不写）'}
+                    </div>
+                  )}
+                  {revision.note && <div className="small">{revision.note}</div>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
       </aside>
     </div>
   );

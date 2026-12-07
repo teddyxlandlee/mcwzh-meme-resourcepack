@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CATEGORIES } from './domain';
+import { CANDIDATE_VERDICTS, CATEGORIES, DECISION_VERDICTS, LAYERS, VALIDATION_STATUSES } from './domain';
 
 /** 请求侧共享 schema（响应 DTO 见 domain.ts）。 */
 
@@ -40,18 +40,187 @@ const categoriesSchema = z
 export const queueQuerySchema = z.object({
   category: categoriesSchema.optional(),
   term: z.enum(['none', 'hit', 'violation', 'untranslated']).optional(),
+  verdict: z
+    .string()
+    .transform((raw) =>
+      raw
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0),
+    )
+    .pipe(z.array(z.enum([...DECISION_VERDICTS, 'pending'] as const)).min(1))
+    .optional(),
+  validation: z.enum(['error', 'warn', 'ok', 'pending', 'skipped']).optional(),
+  candidate: z.enum(CANDIDATE_VERDICTS).optional(),
   q: z.string().trim().max(200).optional(),
-  sort: z.enum(['category', 'key', 'term']).default('category'),
+  sort: z.enum(['category', 'key', 'term', 'decision']).default('category'),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });
 
 export type QueueQuery = z.infer<typeof queueQuerySchema>;
 
-export const updateSettingsSchema = z.object({
-  actorName: z.string().trim().min(1).max(64),
-});
+export const updateSettingsSchema = z
+  .object({
+    actorName: z.string().trim().min(1).max(64).optional(),
+    llm: z
+      .object({
+        baseUrl: z.string().trim().max(500).optional(),
+        model: z.string().trim().max(200).optional(),
+        apiKey: z.string().trim().max(500).optional(),
+        clearApiKey: z.boolean().optional(),
+        temperature: z.number().min(0).max(2).optional(),
+        maxTokens: z.number().int().min(16).max(32768).optional(),
+        batchSize: z.number().int().min(1).max(200).optional(),
+        roundBudgetUsd: z.number().min(0).max(1000).optional(),
+        usdPerMInput: z.number().min(0).max(10000).optional(),
+        usdPerMOutput: z.number().min(0).max(10000).optional(),
+        promptVersion: z.string().trim().min(1).max(64).optional(),
+        formatProfile: z.enum(['auto', 'responses', 'chat', 'object']).optional(),
+        timeoutMs: z.number().int().min(1000).max(600000).optional(),
+      })
+      .optional(),
+    validation: z
+      .object({
+        maxLengthRatio: z.number().min(0.1).max(20).optional(),
+        minLengthRatio: z.number().min(0).max(10).optional(),
+        maxChars: z.number().int().min(10).max(2000).optional(),
+      })
+      .optional(),
+    safeWordsFile: z.string().trim().max(500).optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, { message: '至少提供一个设置项' });
+
+export type UpdateSettingsInput = z.infer<typeof updateSettingsSchema>;
 
 export const jobIdParamsSchema = z.object({
   id: z.string().trim().min(1),
+});
+
+// ---------------------------------------------------------------------------
+// 里程碑 2
+// ---------------------------------------------------------------------------
+
+export const generateSchema = z.object({
+  category: categoriesSchema.optional(),
+  prefixes: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+  batchSize: z.number().int().min(1).max(200).optional(),
+  regenerate: z.boolean().default(false),
+});
+
+export type GenerateInput = z.infer<typeof generateSchema>;
+
+export const batchRetrySchema = z.object({
+  regenerate: z.boolean().default(false),
+});
+
+export const decisionSchema = z.object({
+  verdict: z.enum(DECISION_VERDICTS),
+  value: z.string().max(4000).optional(),
+  note: z.string().trim().max(2000).nullable().optional(),
+  expectedRevision: z.number().int().positive().optional(),
+});
+
+export type DecisionInput = z.infer<typeof decisionSchema>;
+
+export const reworkSchema = z.object({
+  note: z.string().trim().max(2000).nullable().optional(),
+});
+
+export const applyTermSchema = z.object({
+  glossaryId: z.string().trim().min(1).max(64).optional(),
+});
+
+export const bulkAcceptSchema = z.object({
+  filter: queueQuerySchema.omit({ page: true, pageSize: true }),
+  maxCount: z.number().int().min(1).max(500).default(200),
+  note: z.string().trim().max(2000).nullable().optional(),
+  confirm: z.literal(true),
+});
+
+export type BulkAcceptInput = z.infer<typeof bulkAcceptSchema>;
+
+export const validationListQuerySchema = z.object({
+  status: z.enum(['error', 'warn', 'ok', 'pending', 'skipped']).optional(),
+  q: z.string().trim().max(200).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+export const writebackApplySchema = z.object({
+  writebackId: z.string().trim().min(1),
+  confirm: z.literal(true),
+});
+
+export const writebackRollbackSchema = z.object({
+  writebackId: z.string().trim().min(1),
+  confirm: z.literal(true),
+});
+
+export const reportQuerySchema = z.object({
+  format: z.enum(['md', 'json']).default('md'),
+});
+
+export const legacySearchQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  layer: z.enum(LAYERS).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+export type LegacySearchQuery = z.infer<typeof legacySearchQuerySchema>;
+
+export const legacyCreateSchema = z.object({
+  layer: z.enum(LAYERS),
+  key: z.string().trim().min(1).max(500),
+  afterValue: z.string().max(4000),
+  note: z.string().trim().max(2000).nullable().optional(),
+});
+
+export type LegacyCreateInput = z.infer<typeof legacyCreateSchema>;
+
+export const legacyUpdateSchema = z.object({
+  afterValue: z.string().max(4000).optional(),
+  note: z.string().trim().max(2000).nullable().optional(),
+});
+
+export type LegacyUpdateInput = z.infer<typeof legacyUpdateSchema>;
+
+export const buildSchema = z.object({
+  target: z.literal('preset-all').default('preset-all'),
+  confirm: z.literal(true),
+});
+
+export const llmTestSchema = z.object({
+  baseUrl: z.string().trim().max(500).optional(),
+  model: z.string().trim().max(200).optional(),
+  apiKey: z.string().trim().max(500).optional(),
+});
+
+export const glossaryImpactQuerySchema = z.object({
+  runId: z.string().trim().min(1).max(64).optional(),
+});
+
+export const capabilitiesClearQuerySchema = z.object({
+  endpoint: z.string().trim().max(500).optional(),
+  model: z.string().trim().max(200).optional(),
+});
+
+export const decisionHistoryQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+export const validationSummaryQuerySchema = z.object({
+  runId: z.string().trim().min(1).max(64).optional(),
+});
+
+export const batchListQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(500).default(200),
+});
+
+export const candidateListQuerySchema = z.object({
+  verdict: z.enum(CANDIDATE_VERDICTS).optional(),
+  q: z.string().trim().max(200).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });

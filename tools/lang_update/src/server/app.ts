@@ -8,12 +8,17 @@ import { errorEnvelope, installErrorHandling, makeOriginGuard } from './lib/http
 import { buildServices, type AppServices } from './services';
 import type { FetchLike } from './domain/versions/fetch';
 import { registerBaselineRoutes } from './routes/baselines';
-import { registerGlossaryRoutes } from './routes/glossary';
+import { registerBuildRoutes } from './routes/build';
+import { registerDecisionRoutes } from './routes/decisions';
+import { registerGlossaryImpactRoutes, registerGlossaryRoutes } from './routes/glossary';
 import { registerJobRoutes } from './routes/jobs';
+import { registerLegacyRoutes } from './routes/legacy';
+import { registerLlmRoutes } from './routes/llm';
 import { registerRunRoutes } from './routes/runs';
-import { registerStubRoutes } from './routes/stubs';
 import { registerSystemRoutes } from './routes/system';
+import { registerValidationRoutes } from './routes/validation';
 import { registerVersionRoutes } from './routes/versions';
+import { registerWritebackRoutes } from './routes/writeback';
 
 export interface BuildAppOptions {
   db: Database;
@@ -40,8 +45,14 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   await registerRunRoutes(app, services);
   await registerBaselineRoutes(app, services);
   await registerGlossaryRoutes(app, services);
+  await registerGlossaryImpactRoutes(app, services);
   await registerJobRoutes(app, services);
-  await registerStubRoutes(app, services);
+  await registerDecisionRoutes(app, services);
+  await registerLlmRoutes(app, services);
+  await registerValidationRoutes(app, services);
+  await registerWritebackRoutes(app, services);
+  await registerLegacyRoutes(app, services);
+  await registerBuildRoutes(app, services);
 
   const indexHtmlPath = join(config.webDistDir, 'index.html');
   if (existsSync(indexHtmlPath)) {

@@ -104,7 +104,7 @@ export class JobRunner {
     );
     this.db.run(
       `UPDATE runs SET status = 'failed', error_json = ?, updated_at = ?
-       WHERE status IN ('fetching','diffing')`,
+       WHERE status IN ('fetching','diffing','generating','validating')`,
       [error, now],
     );
     return jobs.changes;

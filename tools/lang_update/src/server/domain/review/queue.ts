@@ -1,6 +1,17 @@
-import type { Category, QueueItem, QueueResponse, TermHit, TermStatus } from '../../../shared/domain';
+import type {
+  CandidateDto,
+  Category,
+  DecisionVerdict,
+  QueueItem,
+  QueueResponse,
+  ReviewEntryDto,
+  TermHit,
+  TermStatus,
+  ValidationStatus,
+} from '../../../shared/domain';
 import type { QueueQuery } from '../../../shared/api';
 import type { Database } from '../../db/database';
+import type { AppConfig } from '../../config';
 import { AppError } from '../../lib/http';
 import { parseJsonColumn } from '../../lib/json';
 import { escapeLike } from '../../lib/sql';
@@ -8,6 +19,8 @@ import { nowIso } from '../../lib/time';
 import type { MatcherRegistry } from '../glossary/matcher';
 import type { GlossaryService } from '../glossary/service';
 import { evaluateTerms } from '../glossary/term-check';
+import { toCandidateDto, toDecisionDto } from './decisions';
+import { ensureRunValidations } from '../validation/recompute';
 
 interface DiffEntryRow {
   run_id: string;
@@ -25,6 +38,37 @@ interface DiffEntryRow {
   term_status: TermStatus;
   term_hits_json: string;
 }
+
+interface CandidateJoinRow {
+  candidate_verdict: CandidateDto['verdict'] | null;
+  candidate_value: string | null;
+  candidate_evidence_json: string | null;
+  candidate_confidence: number | null;
+  candidate_risks_json: string | null;
+  candidate_model: string | null;
+  candidate_prompt_version: string | null;
+  candidate_cached: number | null;
+  candidate_created_at: string | null;
+}
+
+interface DecisionJoinRow {
+  decision_verdict: DecisionVerdict | null;
+  decision_final_value: string | null;
+  decision_note: string | null;
+  decision_actor: string | null;
+  decision_revision: number | null;
+  decision_updated_at: string | null;
+  decision_batch_id: string | null;
+}
+
+interface ValidationJoinRow {
+  validation_status: ValidationStatus | null;
+  validation_issues_json: string | null;
+  validation_inputs_hash: string | null;
+  validation_checked_at: string | null;
+}
+
+type JoinedRow = DiffEntryRow & CandidateJoinRow & DecisionJoinRow & ValidationJoinRow;
 
 const CATEGORY_RANK: Record<Category, number> = {
   new: 0,
@@ -58,6 +102,75 @@ function toQueueItem(row: DiffEntryRow): QueueItem {
     },
   };
 }
+
+function toReviewEntry(row: JoinedRow): ReviewEntryDto {
+  const item = toQueueItem(row);
+  const candidate =
+    row.candidate_verdict === null
+      ? null
+      : {
+          verdict: row.candidate_verdict,
+          value: row.candidate_value,
+          evidenceKeys: parseJsonColumn<string[]>(row.candidate_evidence_json ?? '[]', []),
+          confidence: row.candidate_confidence,
+          risks: parseJsonColumn<string[]>(row.candidate_risks_json ?? '[]', []),
+          model: row.candidate_model ?? '',
+          promptVersion: row.candidate_prompt_version ?? '',
+          cached: row.candidate_cached === 1,
+          createdAt: row.candidate_created_at ?? '',
+        };
+  const decision =
+    row.decision_verdict === null
+      ? null
+      : {
+          verdict: row.decision_verdict,
+          finalValue: row.decision_final_value,
+          note: row.decision_note,
+          actor: row.decision_actor ?? '',
+          revision: row.decision_revision ?? 1,
+          decidedAt: row.decision_updated_at ?? '',
+          batchId: row.decision_batch_id,
+        };
+  const validation =
+    row.validation_status === null
+      ? null
+      : {
+          status: row.validation_status,
+          issues: parseJsonColumn(row.validation_issues_json ?? '[]', []),
+          inputsHash: row.validation_inputs_hash ?? '',
+          checkedAt: row.validation_checked_at ?? '',
+        };
+  return { ...item, candidate, decision, validation };
+}
+
+const JOIN_SQL = `
+  LEFT JOIN candidates c ON c.run_id = e.run_id AND c.key = e.key
+  LEFT JOIN review_decisions d ON d.run_id = e.run_id AND d.key = e.key
+  LEFT JOIN entry_validations v ON v.run_id = e.run_id AND v.key = e.key
+`;
+
+const JOIN_COLUMNS = `
+  c.verdict AS candidate_verdict,
+  c.value AS candidate_value,
+  c.evidence_json AS candidate_evidence_json,
+  c.confidence AS candidate_confidence,
+  c.risks_json AS candidate_risks_json,
+  c.model AS candidate_model,
+  c.prompt_version AS candidate_prompt_version,
+  c.cached AS candidate_cached,
+  c.created_at AS candidate_created_at,
+  d.verdict AS decision_verdict,
+  d.final_value AS decision_final_value,
+  d.note AS decision_note,
+  d.actor AS decision_actor,
+  d.revision AS decision_revision,
+  d.updated_at AS decision_updated_at,
+  d.batch_id AS decision_batch_id,
+  v.status AS validation_status,
+  v.issues_json AS validation_issues_json,
+  v.inputs_hash AS validation_inputs_hash,
+  v.checked_at AS validation_checked_at
+`;
 
 /**
  * 惰性刷新：run.glossary_hash 与当前 approved_hash 不同时，在一个事务里重算该 run
@@ -113,79 +226,125 @@ export function getQueuePage(
   query: QueueQuery,
   glossary: GlossaryService,
   registry: MatcherRegistry,
+  config?: AppConfig,
 ): QueueResponse {
   ensureTermHits(db, runId, glossary, registry);
+  if (config) ensureRunValidations(db, config, glossary, runId);
 
-  const where: string[] = ['run_id = ?', 'queued = 1'];
+  const where: string[] = ['e.run_id = ?', 'e.queued = 1'];
   const params: Array<string | number> = [runId];
 
   if (query.category && query.category.length > 0) {
     const placeholders = query.category.map(() => '?').join(', ');
-    where.push(`category IN (${placeholders})`);
+    where.push(`e.category IN (${placeholders})`);
     params.push(...query.category);
   }
 
   switch (query.term) {
     case 'none':
-      where.push("term_status = 'none'");
+      where.push("e.term_status = 'none'");
       break;
     case 'hit':
-      where.push("term_status IN ('hit_untranslated','ok','violation')");
+      where.push("e.term_status IN ('hit_untranslated','ok','violation')");
       break;
     case 'violation':
-      where.push("term_status = 'violation'");
+      where.push("e.term_status = 'violation'");
       break;
     case 'untranslated':
-      where.push("term_status = 'hit_untranslated'");
+      where.push("e.term_status = 'hit_untranslated'");
       break;
     default:
       break;
   }
 
+  if (query.verdict && query.verdict.length > 0) {
+    const wantsPending = query.verdict.includes('pending');
+    const values = query.verdict.filter((value) => value !== 'pending');
+    const clauses: string[] = [];
+    if (values.length > 0) {
+      clauses.push(`d.verdict IN (${values.map(() => '?').join(', ')})`);
+      params.push(...values);
+    }
+    if (wantsPending) clauses.push('d.key IS NULL');
+    where.push(`(${clauses.join(' OR ')})`);
+  }
+
+  if (query.validation !== undefined) {
+    if (query.validation === 'pending') {
+      where.push('(d.key IS NULL OR v.status IS NULL)');
+    } else {
+      where.push('v.status = ?');
+      params.push(query.validation);
+    }
+  }
+
+  if (query.candidate !== undefined) {
+    where.push('c.verdict = ?');
+    params.push(query.candidate);
+  }
+
   if (query.q !== undefined && query.q.length > 0) {
     const needle = `%${escapeLike(query.q.toLowerCase())}%`;
     where.push(`(
-      lower(key) LIKE ? ESCAPE '\\'
-      OR lower(COALESCE(en_value,'')) LIKE ? ESCAPE '\\'
-      OR lower(COALESCE(zh_value,'')) LIKE ? ESCAPE '\\'
-      OR lower(COALESCE(main_value,'')) LIKE ? ESCAPE '\\'
+      lower(e.key) LIKE ? ESCAPE '\\'
+      OR lower(COALESCE(e.en_value,'')) LIKE ? ESCAPE '\\'
+      OR lower(COALESCE(e.zh_value,'')) LIKE ? ESCAPE '\\'
+      OR lower(COALESCE(e.main_value,'')) LIKE ? ESCAPE '\\'
     )`);
     params.push(needle, needle, needle, needle);
   }
 
   const whereSql = where.join(' AND ');
-  const total = db.get<{ total: number }>(
-    `SELECT COUNT(*) AS total FROM diff_entries WHERE ${whereSql}`,
-    params,
-  )?.total ?? 0;
+  const total =
+    db.get<{ total: number }>(
+      `SELECT COUNT(*) AS total FROM diff_entries e ${JOIN_SQL} WHERE ${whereSql}`,
+      params,
+    )?.total ?? 0;
 
   const orderBy =
     query.sort === 'key'
-      ? 'key ASC'
+      ? 'e.key ASC'
       : query.sort === 'term'
-        ? `CASE term_status
+        ? `CASE e.term_status
              WHEN 'violation' THEN 0
              WHEN 'hit_untranslated' THEN 1
              WHEN 'ok' THEN 2
              ELSE 3
-           END, key ASC`
-        : `CASE category
-             WHEN 'new' THEN 0
-             WHEN 'en_only' THEN 1
-             WHEN 'changed_zh' THEN 2
-             WHEN 'changed_en' THEN 3
-             ELSE 4
-           END, key ASC`;
+           END, e.key ASC`
+        : query.sort === 'decision'
+          ? `CASE
+               WHEN d.key IS NULL THEN 0
+               WHEN v.status = 'error' THEN 1
+               ELSE 2
+             END, e.key ASC`
+          : `CASE e.category
+               WHEN 'new' THEN 0
+               WHEN 'en_only' THEN 1
+               WHEN 'changed_zh' THEN 2
+               WHEN 'changed_en' THEN 3
+               ELSE 4
+             END, e.key ASC`;
 
   const offset = (query.page - 1) * query.pageSize;
-  const rows = db.all<DiffEntryRow>(
-    `SELECT * FROM diff_entries WHERE ${whereSql}
+  const rows = db.all<JoinedRow>(
+    `SELECT e.*, ${JOIN_COLUMNS}
+     FROM diff_entries e ${JOIN_SQL}
+     WHERE ${whereSql}
      ORDER BY ${orderBy}
      LIMIT ? OFFSET ?`,
     [...params, query.pageSize, offset],
   );
 
-  // counts 始终按该 run 全量统计，不受当前筛选影响。
+  return {
+    total,
+    page: query.page,
+    pageSize: query.pageSize,
+    counts: queueCounts(db, runId),
+    items: rows.map(toReviewEntry),
+  };
+}
+
+export function queueCounts(db: Database, runId: string): QueueResponse['counts'] {
   const byCategory: Record<string, number> = {};
   for (const category of ['new', 'en_only', 'changed_zh', 'changed_en', 'removed'] as Category[]) {
     byCategory[category] = 0;
@@ -208,13 +367,56 @@ export function getQueuePage(
   );
   for (const row of termRows) byTermStatus[row.term_status] = row.total;
 
-  return {
-    total,
-    page: query.page,
-    pageSize: query.pageSize,
-    counts: { byCategory, byTermStatus },
-    items: rows.map(toQueueItem),
+  const byDecision: Record<string, number> = { keep: 0, modify: 0, skip: 0, pending: 0 };
+  const decisionRows = db.all<{ verdict: string | null; total: number }>(
+    `SELECT d.verdict AS verdict, COUNT(*) AS total
+     FROM diff_entries e
+     LEFT JOIN review_decisions d ON d.run_id = e.run_id AND d.key = e.key
+     WHERE e.run_id = ? AND e.queued = 1
+     GROUP BY d.verdict`,
+    [runId],
+  );
+  for (const row of decisionRows) byDecision[row.verdict ?? 'pending'] = row.total;
+
+  const byValidation: Record<string, number> = {
+    error: 0,
+    warn: 0,
+    ok: 0,
+    skipped: 0,
+    pending: 0,
   };
+  const validationRows = db.all<{ status: string | null; total: number }>(
+    `SELECT v.status AS status, COUNT(*) AS total
+     FROM diff_entries e
+     LEFT JOIN review_decisions d ON d.run_id = e.run_id AND d.key = e.key
+     LEFT JOIN entry_validations v ON v.run_id = e.run_id AND v.key = e.key
+     WHERE e.run_id = ? AND e.queued = 1
+     GROUP BY CASE WHEN d.key IS NULL OR v.status IS NULL THEN 'pending' ELSE v.status END`,
+    [runId],
+  );
+  for (const row of validationRows) {
+    const key = row.status ?? 'pending';
+    byValidation[key] = row.total;
+  }
+
+  const byCandidate: Record<string, number> = {
+    KEEP: 0,
+    MODIFY: 0,
+    REVIEW: 0,
+    SKIP: 0,
+    none: 0,
+  };
+  const candidateRows = db.all<{ verdict: string | null; total: number }>(
+    `SELECT c.verdict AS verdict, COUNT(*) AS total
+     FROM diff_entries e
+     LEFT JOIN candidates c ON c.run_id = e.run_id AND c.key = e.key
+     WHERE e.run_id = ? AND e.queued = 1
+     GROUP BY c.verdict`,
+    [runId],
+  );
+  for (const row of candidateRows) byCandidate[row.verdict ?? 'none'] = row.total;
+
+  return { byCategory, byTermStatus, byDecision, byValidation, byCandidate };
 }
 
 export function getQueueEntry(
@@ -223,16 +425,19 @@ export function getQueueEntry(
   key: string,
   glossary: GlossaryService,
   registry: MatcherRegistry,
-): QueueItem {
+  config?: AppConfig,
+): ReviewEntryDto {
   ensureTermHits(db, runId, glossary, registry);
-  const row = db.get<DiffEntryRow>(
-    'SELECT * FROM diff_entries WHERE run_id = ? AND key = ?',
+  if (config) ensureRunValidations(db, config, glossary, runId);
+  const row = db.get<JoinedRow>(
+    `SELECT e.*, ${JOIN_COLUMNS} FROM diff_entries e ${JOIN_SQL}
+     WHERE e.run_id = ? AND e.key = ?`,
     [runId, key],
   );
   if (!row) {
     throw new AppError(404, 'NOT_FOUND', `条目不存在：${key}`, { runId, key });
   }
-  return toQueueItem(row);
+  return toReviewEntry(row);
 }
 
 export { CATEGORY_RANK, TERM_RANK };

@@ -166,3 +166,43 @@ describe('只读评审队列', () => {
     }
   });
 });
+
+describe('评审读模型扩展', () => {
+  it('LEFT JOIN 候选 / 裁决 / 校验，并给出三类计数', () => {
+    const { ctx: context, glossary, registry } = setup();
+    const now = new Date().toISOString();
+    context.db.run(
+      `INSERT INTO candidates (
+         run_id, key, verdict, value, evidence_json, confidence, risks_json,
+         batch_id, model, prompt_version, cached, created_at
+       ) VALUES ('r1', 'block.minecraft.chiseled_packed_ice', 'MODIFY', '雕纹商品冰', '[]', 0.7, '[]', NULL, 'm', 'v1', 1, ?)`,
+      [now],
+    );
+    context.db.run(
+      `INSERT INTO review_decisions (
+         run_id, key, verdict, final_value, note, actor, revision, created_at, updated_at
+       ) VALUES ('r1', 'block.minecraft.chiseled_packed_ice', 'modify', '雕纹商品冰', '测试', 'tester', 1, ?, ?)`,
+      [now, now],
+    );
+    context.db.run(
+      `INSERT INTO entry_validations (run_id, key, value, status, issues_json, inputs_hash, checked_at)
+       VALUES ('r1', 'block.minecraft.chiseled_packed_ice', '雕纹商品冰', 'warn', '[]', 'sha256:x', ?)`,
+      [now],
+    );
+
+    const page = getQueuePage(context.db, 'r1', query({ pageSize: 50 }), glossary, registry);
+    const item = page.items.find((entry) => entry.key === 'block.minecraft.chiseled_packed_ice');
+    expect(item?.candidate).toMatchObject({ verdict: 'MODIFY', value: '雕纹商品冰', cached: true });
+    expect(item?.decision).toMatchObject({ verdict: 'modify', finalValue: '雕纹商品冰', actor: 'tester' });
+    expect(item?.validation?.status).toBe('warn');
+    expect(page.counts.byCandidate.MODIFY).toBe(1);
+    expect(page.counts.byDecision.modify).toBe(1);
+    expect(page.counts.byDecision.pending).toBe(page.total - 1);
+    expect(page.counts.byValidation.warn).toBe(1);
+
+    const onlyPending = getQueuePage(context.db, 'r1', query({ verdict: ['pending'] }), glossary, registry);
+    expect(onlyPending.items.every((entry) => entry.decision === null)).toBe(true);
+    const onlyWarn = getQueuePage(context.db, 'r1', query({ validation: 'warn' }), glossary, registry);
+    expect(onlyWarn.total).toBe(1);
+  });
+});

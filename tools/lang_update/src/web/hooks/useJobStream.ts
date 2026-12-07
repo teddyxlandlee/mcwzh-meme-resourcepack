@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { JobDto } from '../../shared/domain';
+import { apiGet } from '../api/client';
 
 export interface JobStreamState {
   job: JobDto | null;
@@ -20,6 +21,25 @@ export function useJobStream(jobId: string | null): JobStreamState {
     if (jobId === null) return;
 
     const source = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+    let poller: ReturnType<typeof setInterval> | null = null;
+    const startPolling = (): void => {
+      if (poller !== null) return;
+      poller = setInterval(() => {
+        apiGet<JobDto>(`/api/jobs/${encodeURIComponent(jobId)}`)
+          .then((job) => {
+            setJob(job);
+            if (job.status === 'succeeded' || job.status === 'failed' || job.status === 'canceled') {
+              setFinished(true);
+              source.close();
+              if (poller !== null) clearInterval(poller);
+              poller = null;
+            }
+          })
+          .catch(() => {
+            // 继续轮询
+          });
+      }, 3000);
+    };
 
     const onSnapshot = (event: MessageEvent): void => {
       try {
@@ -87,7 +107,8 @@ export function useJobStream(jobId: string | null): JobStreamState {
         source.close();
         return;
       }
-      // 真正的连接错误：让 EventSource 自动重连。
+      // 真正的连接错误：SSE 不可用时每 3 秒轮询 run/job 兜底。
+      startPolling();
     };
 
     source.addEventListener('snapshot', onSnapshot as EventListener);
@@ -98,6 +119,7 @@ export function useJobStream(jobId: string | null): JobStreamState {
 
     return () => {
       source.close();
+      if (poller !== null) clearInterval(poller);
     };
   }, [jobId]);
 

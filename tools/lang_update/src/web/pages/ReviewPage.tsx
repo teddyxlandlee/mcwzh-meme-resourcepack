@@ -1,27 +1,56 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import type { QueueItem, QueueResponse, RunDetailDto } from '../../shared/domain';
+import type {
+  BulkAcceptResponse,
+  GenerateResultDto,
+  JobAcceptedResponse,
+  LlmBatchesResponse,
+  QueueResponse,
+  ReviewEntryDto,
+  RunDetailDto,
+} from '../../shared/domain';
+import { apiGet, apiPost, errorText } from '../api/client';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EntryDrawer } from '../components/EntryDrawer';
+import { ProgressBar } from '../components/ProgressBar';
 import { QueueTable } from '../components/QueueTable';
 import { StatusBadge } from '../components/StatusBadge';
+import { StepBar } from '../components/StepBar';
 import { useApi } from '../hooks/useApi';
+import { useJobStream } from '../hooks/useJobStream';
 
 const PAGE_SIZE = 50;
 
 export function ReviewPage() {
   const { runId = '' } = useParams<{ runId: string }>();
   const detail = useApi<RunDetailDto>(runId ? `/api/runs/${runId}` : null);
+  const batches = useApi<LlmBatchesResponse>(runId ? `/api/runs/${runId}/batches` : null);
 
   const [category, setCategory] = useState('');
   const [term, setTerm] = useState('');
+  const [verdict, setVerdict] = useState('');
+  const [validation, setValidation] = useState('');
+  const [candidate, setCandidate] = useState('');
   const [q, setQ] = useState('');
-  const [sort, setSort] = useState<'category' | 'key' | 'term'>('category');
+  const [sort, setSort] = useState<'category' | 'key' | 'term' | 'decision'>('category');
   const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState<QueueItem | null>(null);
+  const [selected, setSelected] = useState<ReviewEntryDto | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null);
+
+  const [jobId, setJobId] = useState<string | null>(null);
+  const stream = useJobStream(jobId);
+  const [regenerate, setRegenerate] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkConfirmed, setBulkConfirmed] = useState(false);
+  const [bulkNote, setBulkNote] = useState('26.4 新增方块批量沿用');
+  const [bulkMax, setBulkMax] = useState(200);
+  const [bulkResult, setBulkResult] = useState<BulkAcceptResponse | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [batchRetryBusy, setBatchRetryBusy] = useState<string | null>(null);
 
   useEffect(() => {
     setPage(1);
-  }, [category, term, q, sort]);
+  }, [category, term, verdict, validation, candidate, q, sort]);
 
   const params = new URLSearchParams();
   params.set('page', String(page));
@@ -29,21 +58,114 @@ export function ReviewPage() {
   params.set('sort', sort);
   if (category) params.set('category', category);
   if (term) params.set('term', term);
+  if (verdict) params.set('verdict', verdict);
+  if (validation) params.set('validation', validation);
+  if (candidate) params.set('candidate', candidate);
   if (q.trim()) params.set('q', q.trim());
 
   const entries = useApi<QueueResponse>(
     runId ? `/api/runs/${runId}/entries?${params.toString()}` : null,
   );
 
+  const reload = useCallback(() => {
+    entries.reload();
+    detail.reload();
+    batches.reload();
+  }, [entries.reload, detail.reload, batches.reload]);
+
+  useEffect(() => {
+    if (stream.finished) {
+      setJobId(null);
+      reload();
+    }
+  }, [stream.finished, reload]);
+
+  const generate = async (): Promise<void> => {
+    setNotice(null);
+    try {
+      const result = await apiPost<JobAcceptedResponse>(`/api/runs/${runId}/generate`, {
+        category: category ? [category] : undefined,
+        regenerate,
+      });
+      setJobId(result.jobId);
+    } catch (error) {
+      setNotice({ tone: 'error', text: errorText(error) });
+    }
+  };
+
+  const retryBatch = async (batchId: string): Promise<void> => {
+    setBatchRetryBusy(batchId);
+    setNotice(null);
+    try {
+      const result = await apiPost<JobAcceptedResponse>(
+        `/api/runs/${runId}/batches/${encodeURIComponent(batchId)}/retry`,
+        { regenerate: false },
+      );
+      setJobId(result.jobId);
+    } catch (error) {
+      setNotice({ tone: 'error', text: errorText(error) });
+    } finally {
+      setBatchRetryBusy(null);
+    }
+  };
+
+  const runBulkAccept = async (): Promise<void> => {
+    setBulkBusy(true);
+    setNotice(null);
+    try {
+      const filter: Record<string, unknown> = { sort };
+      if (category) filter.category = [category];
+      if (q.trim()) filter.q = q.trim();
+      const result = await apiPost<BulkAcceptResponse>(`/api/runs/${runId}/entries/bulk-accept`, {
+        filter,
+        maxCount: bulkMax,
+        note: bulkNote.trim() || null,
+        confirm: true,
+      });
+      setBulkResult(result);
+      setBulkOpen(false);
+      setBulkConfirmed(false);
+      setNotice({
+        tone: result.accepted > 0 ? 'ok' : 'info',
+        text:
+          result.accepted > 0
+            ? `已接受 ${result.accepted} 条 KEEP；跳过 ${result.skipped.length} 条（护栏）。`
+            : `没有可接受的行；跳过 ${result.skipped.length} 条。`,
+      });
+      reload();
+    } catch (error) {
+      setNotice({ tone: 'error', text: errorText(error) });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const undoBulk = async (): Promise<void> => {
+    if (!bulkResult) return;
+    setBulkBusy(true);
+    try {
+      await apiPost(`/api/runs/${runId}/entries/bulk-accept/${bulkResult.batchId}/undo`, {});
+      setNotice({ tone: 'ok', text: '已撤回该批批量接受。' });
+      setBulkResult(null);
+      reload();
+    } catch (error) {
+      setNotice({ tone: 'error', text: errorText(error) });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const total = entries.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const counts = entries.data?.counts;
+  const batchSummary = batches.data?.summary;
+  const generateResult = stream.job?.result as GenerateResultDto | null;
 
   return (
     <div className="page">
       <div className="page-head">
         <div>
-          <h1>只读评审队列</h1>
+          <h1>评审与裁决</h1>
           <p className="page-sub">
             {detail.data ? (
               <>
@@ -67,17 +189,159 @@ export function ReviewPage() {
         </div>
       </div>
 
+      <StepBar
+        run={detail.data}
+        counts={counts ?? null}
+        validation={
+          counts
+            ? {
+                error: counts.byValidation.error ?? 0,
+                warn: counts.byValidation.warn ?? 0,
+                ok: counts.byValidation.ok ?? 0,
+                skipped: counts.byValidation.skipped ?? 0,
+                pending: counts.byValidation.pending ?? 0,
+              }
+            : null
+        }
+        writeback={null}
+        lastBuild={null}
+      />
+
       <div className="banner banner-info">
-        第一里程碑只读：裁决、批量接受、搜索替换与“存为术语”将在下一里程碑开放。这里仅展示差异、取值与术语命中。
+        裁决模式：写操作只对你明确点名的行/批次生效。没有裁决 = 待办；写回要求零待办 + 零 error。
       </div>
 
       {detail.data && detail.data.status !== 'diffed' && (
         <div className="banner banner-warn">
-          该 run 尚未完成差异计算（当前状态 {detail.data.status}）。
-          到总览页执行“抓取并计算差异”后再回来。
+          该 run 尚未完成差异计算（当前状态 {detail.data.status}）。到总览页执行“抓取并计算差异”后再回来。
         </div>
       )}
       {detail.error && <div className="banner banner-error">{detail.error}</div>}
+      {notice && <div className={`banner banner-${notice.tone}`}>{notice.text}</div>}
+
+      <section className="card">
+        <div className="card-head">
+          <h2>生成建议</h2>
+          <div className="row gap">
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={regenerate}
+                onChange={(event) => setRegenerate(event.target.checked)}
+              />
+              重新生成（忽略缓存，会再花一笔）
+            </label>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void generate()}
+              disabled={stream.job?.status === 'running'}
+            >
+              生成 AI 建议
+            </button>
+          </div>
+        </div>
+        <p className="hint">
+          按 key 顶层前缀分组、每批最多 40 条；可先限定某个类别试一批。没有配置模型时，纯人工评审不受影响。
+        </p>
+        {stream.job && (
+          <div className="job-panel">
+            <div className="row gap">
+              <StatusBadge kind="job" value={stream.job.status} />
+              <span className="mono">{stream.job.phase ?? '—'}</span>
+              <span className="muted">{stream.job.message ?? ''}</span>
+            </div>
+            <ProgressBar value={stream.job.progress} label="生成进度" />
+            {stream.job.error && (
+              <div className="banner banner-error">
+                {stream.job.error.message}
+                <span className="muted">（{stream.job.error.code}）</span>
+              </div>
+            )}
+            {generateResult && stream.job.status === 'succeeded' && (
+              <div className="row gap">
+                <span className="chip">批次 {generateResult.batches}</span>
+                <span className="chip chip-danger">失败 {generateResult.failed}</span>
+                <span className="chip">预算跳过 {generateResult.skippedBudget}</span>
+                <span className="chip chip-ok">缓存 {generateResult.cached}</span>
+                <span className="chip">
+                  {generateResult.apiStyle}/{generateResult.formatMode}
+                </span>
+                <span className="chip">
+                  tokens {generateResult.tokens.input} in / {generateResult.tokens.output} out
+                </span>
+                <span className="chip">${generateResult.usd.toFixed(4)}</span>
+              </div>
+            )}
+          </div>
+        )}
+        {batchSummary && batchSummary.batches > 0 && (
+          <div className="row gap">
+            <span className="chip">批次 {batchSummary.batches}</span>
+            <span className="chip chip-ok">成功 {batchSummary.succeeded}</span>
+            <span className="chip chip-danger">失败 {batchSummary.failed}</span>
+            <span className="chip">预算跳过 {batchSummary.skippedBudget}</span>
+            <span className="chip">缓存 {batchSummary.cached}</span>
+            <span className="chip">
+              {batchSummary.priced
+                ? `$${batchSummary.usd.toFixed(4)}`
+                : `tokens ${batchSummary.inputTokens}/${batchSummary.outputTokens}`}
+            </span>
+          </div>
+        )}
+        {(batches.data?.items.length ?? 0) > 0 && (
+          <details className="diff-details">
+            <summary>批次明细（失败批可单独重跑）</summary>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>批次</th>
+                    <th>状态</th>
+                    <th>条目</th>
+                    <th>档位</th>
+                    <th>成本</th>
+                    <th>错误</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {batches.data?.items.map((batch) => (
+                    <tr key={batch.id}>
+                      <td className="mono">{batch.batchKey}</td>
+                      <td>
+                        <StatusBadge kind="job" value={batch.status === 'skipped_budget' ? 'canceled' : batch.status} />
+                        {batch.cached && <span className="chip chip-ok">缓存</span>}
+                      </td>
+                      <td>{batch.entryCount}</td>
+                      <td className="mono small">
+                        {batch.apiStyle}/{batch.formatMode}
+                      </td>
+                      <td className="small">
+                        {batch.usd === null ? '未计价' : `$${batch.usd.toFixed(4)}`}
+                        <div className="muted">
+                          {batch.inputTokens ?? 0}/{batch.outputTokens ?? 0}
+                        </div>
+                      </td>
+                      <td className="small">{batch.error ? `${batch.error.code}：${batch.error.message}` : '—'}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-small"
+                          disabled={batchRetryBusy !== null || stream.job?.status === 'running'}
+                          onClick={() => void retryBatch(batch.id)}
+                        >
+                          重跑
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        )}
+      </section>
 
       <section className="card">
         <div className="filters">
@@ -102,15 +366,47 @@ export function ReviewPage() {
             </select>
           </label>
           <label className="filter">
+            <span>裁决</span>
+            <select className="input" value={verdict} onChange={(event) => setVerdict(event.target.value)}>
+              <option value="">全部</option>
+              <option value="pending">待办</option>
+              <option value="keep">跟官方</option>
+              <option value="modify">改写</option>
+              <option value="skip">跳过</option>
+            </select>
+          </label>
+          <label className="filter">
+            <span>校验</span>
+            <select className="input" value={validation} onChange={(event) => setValidation(event.target.value)}>
+              <option value="">全部</option>
+              <option value="error">error</option>
+              <option value="warn">warn</option>
+              <option value="ok">ok</option>
+              <option value="skipped">跳过</option>
+              <option value="pending">未校验</option>
+            </select>
+          </label>
+          <label className="filter">
+            <span>AI</span>
+            <select className="input" value={candidate} onChange={(event) => setCandidate(event.target.value)}>
+              <option value="">全部</option>
+              <option value="KEEP">KEEP</option>
+              <option value="MODIFY">MODIFY</option>
+              <option value="REVIEW">REVIEW</option>
+              <option value="SKIP">SKIP</option>
+            </select>
+          </label>
+          <label className="filter">
             <span>排序</span>
             <select
               className="input"
               value={sort}
-              onChange={(event) => setSort(event.target.value as 'category' | 'key' | 'term')}
+              onChange={(event) => setSort(event.target.value as 'category' | 'key' | 'term' | 'decision')}
             >
               <option value="category">类别优先</option>
               <option value="key">条目名</option>
               <option value="term">术语优先</option>
+              <option value="decision">待办/error 优先</option>
             </select>
           </label>
           <label className="filter grow">
@@ -128,18 +424,71 @@ export function ReviewPage() {
           <div className="count-row">
             <span className="chip">new {counts.byCategory.new ?? 0}</span>
             <span className="chip">en_only {counts.byCategory.en_only ?? 0}</span>
-            <span className="chip">changed_zh {counts.byCategory.changed_zh ?? 0}</span>
-            <span className="chip">changed_en {counts.byCategory.changed_en ?? 0}</span>
-            <span className="chip">无命中 {counts.byTermStatus.none ?? 0}</span>
-            <span className="chip chip-warn">命中未译 {counts.byTermStatus.hit_untranslated ?? 0}</span>
-            <span className="chip chip-ok">合规 {counts.byTermStatus.ok ?? 0}</span>
-            <span className="chip chip-danger">违约 {counts.byTermStatus.violation ?? 0}</span>
+            <span className="chip">待办 {counts.byDecision.pending ?? 0}</span>
+            <span className="chip">跟官方 {counts.byDecision.keep ?? 0}</span>
+            <span className="chip">改写 {counts.byDecision.modify ?? 0}</span>
+            <span className="chip">跳过 {counts.byDecision.skip ?? 0}</span>
+            <span className="chip chip-danger">error {counts.byValidation.error ?? 0}</span>
+            <span className="chip chip-warn">warn {counts.byValidation.warn ?? 0}</span>
+            <span className="chip chip-ok">AI KEEP {counts.byCandidate.KEEP ?? 0}</span>
           </div>
+        )}
+
+        <div className="bulk-bar">
+          <span className="muted">
+            批量接受只接受 AI 判 KEEP 且通过护栏（未裁决、非 error、覆盖层无值、非异常数据）的行；
+            重复执行幂等。
+          </span>
+          <button
+            type="button"
+            className="btn btn-small"
+            onClick={() => {
+              setBulkResult(null);
+              setBulkOpen(true);
+            }}
+            disabled={bulkBusy}
+          >
+            {counts && (counts.byCandidate.KEEP ?? 0) > 0
+              ? `点名这一批（接受 KEEP ${counts.byCandidate.KEEP} 条）`
+              : '点名这一批（纯人工：按跟官方接受）'}
+          </button>
+          {bulkResult && bulkResult.batchId && (
+            <button type="button" className="btn btn-small" onClick={() => void undoBulk()} disabled={bulkBusy}>
+              撤回这一批（{bulkResult.accepted} 条）
+            </button>
+          )}
+        </div>
+        {bulkResult && bulkResult.skipped.length > 0 && (
+          <details className="diff-details">
+            <summary>被护栏跳过的行（{bulkResult.skipped.length}）</summary>
+            <ul className="plain-list small">
+              {bulkResult.skipped.map((row) => (
+                <li key={row.key}>
+                  <code>{row.key}</code>：{row.reason}
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
 
         {entries.loading && <div className="muted">加载中…</div>}
         {entries.error && <div className="banner banner-error">{entries.error}</div>}
-        {entries.data && <QueueTable items={entries.data.items} onSelect={setSelected} />}
+        {entries.data && (
+          <QueueTable
+            items={entries.data.items}
+            onSelect={(item) => {
+              setSelected(item);
+            }}
+          />
+        )}
+        {entries.data && entries.data.items.length === 0 && (
+          <div className="banner banner-info">
+            没有符合条件的条目。
+            {counts?.byCandidate.none === counts?.byDecision.pending && (counts?.byCandidate.none ?? 0) > 0
+              ? '没有候选也可以纯人工完成：清空筛选后逐条裁决，或用批量接受（纯人工模式按跟官方）。'
+              : '试试清空筛选，或到总览生成建议。'}
+          </div>
+        )}
 
         <div className="pager">
           <button
@@ -164,7 +513,66 @@ export function ReviewPage() {
         </div>
       </section>
 
-      <EntryDrawer item={selected} onClose={() => setSelected(null)} />
+      <EntryDrawer
+        item={selected}
+        runId={runId}
+        onClose={() => setSelected(null)}
+        onChanged={() => {
+          reload();
+          void apiGet<QueueResponse>(`/api/runs/${runId}/entries?${params.toString()}`)
+            .then((result) => {
+              const next = result.items.find((item) => item.key === selected?.key);
+              if (next) setSelected(next);
+            })
+            .catch(() => undefined);
+        }}
+      />
+
+      <ConfirmDialog
+        open={bulkOpen}
+        title="点名这一批并接受 KEEP"
+        busy={bulkBusy}
+        confirmLabel={bulkConfirmed ? `确认接受（最多 ${bulkMax} 条）` : '先勾选确认'}
+        onConfirm={() => {
+          if (!bulkConfirmed) {
+            setBulkConfirmed(true);
+            return;
+          }
+          void runBulkAccept();
+        }}
+        onCancel={() => {
+          setBulkOpen(false);
+          setBulkConfirmed(false);
+        }}
+      >
+        <p>
+          本次会按当前筛选（{category || '全部类别'} · {q.trim() || '无关键词'}）逐条重算护栏，
+          只接受 AI 判 KEEP 且未裁决的行。执行后可整批撤回。
+        </p>
+        <label className="form-row">
+          <span>批量备注</span>
+          <input className="input" value={bulkNote} onChange={(event) => setBulkNote(event.target.value)} />
+        </label>
+        <label className="form-row">
+          <span>本批上限（≤ 500）</span>
+          <input
+            className="input"
+            type="number"
+            min={1}
+            max={500}
+            value={bulkMax}
+            onChange={(event) => setBulkMax(Math.max(1, Math.min(500, Number(event.target.value) || 1)))}
+          />
+        </label>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={bulkConfirmed}
+            onChange={(event) => setBulkConfirmed(event.target.checked)}
+          />
+          我明确点名这一批（服务端仍会逐条重算护栏）
+        </label>
+      </ConfirmDialog>
     </div>
   );
 }

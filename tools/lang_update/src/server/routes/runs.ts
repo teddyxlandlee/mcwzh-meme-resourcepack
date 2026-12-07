@@ -9,7 +9,7 @@ export async function registerRunRoutes(
   app: FastifyInstance,
   services: AppServices,
 ): Promise<void> {
-  const { db, runs, runner, fetchService, glossary, matchers } = services;
+  const { db, config, runs, runner, fetchService, glossary, matchers } = services;
 
   app.post('/api/runs', async (request, reply) => {
     const input = parseInput(createRunSchema, request.body);
@@ -59,12 +59,12 @@ export async function registerRunRoutes(
     const runId = (request.params as { id: string }).id;
     const query = parseInput(queueQuerySchema, request.query);
     runs.requireRun(runId);
-    return getQueuePage(db, runId, query, glossary, matchers);
+    return getQueuePage(db, runId, query, glossary, matchers, config);
   });
 
   app.get('/api/runs/:id/entries/:key', async (request) => {
     const params = request.params as { id: string; key: string };
     runs.requireRun(params.id);
-    return getQueueEntry(db, params.id, params.key, glossary, matchers);
+    return getQueueEntry(db, params.id, params.key, glossary, matchers, config);
   });
 }

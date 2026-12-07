@@ -23,11 +23,26 @@ export type RunStatus =
   | 'fetched'
   | 'diffing'
   | 'diffed'
+  | 'generating'
+  | 'generated'
+  | 'reviewing'
+  | 'validating'
+  | 'validated'
+  | 'applied'
+  | 'audited'
+  | 'built'
+  | 'rolled_back'
   | 'failed';
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled';
 
-export type JobType = 'fetch_run' | 'diff_run' | 'archive_baseline';
+export type JobType =
+  | 'fetch_run'
+  | 'diff_run'
+  | 'archive_baseline'
+  | 'generate_run'
+  | 'validate_run'
+  | 'build_run';
 
 export interface CategoryStats {
   new: number;
@@ -199,6 +214,9 @@ export interface VersionDetailDto {
 export interface QueueCounts {
   byCategory: Record<string, number>;
   byTermStatus: Record<string, number>;
+  byDecision: Record<string, number>;
+  byValidation: Record<string, number>;
+  byCandidate: Record<string, number>;
 }
 
 export interface QueueResponse {
@@ -206,7 +224,7 @@ export interface QueueResponse {
   page: number;
   pageSize: number;
   counts: QueueCounts;
-  items: QueueItem[];
+  items: ReviewEntryDto[];
 }
 
 export interface PreviewHit {
@@ -229,7 +247,7 @@ export interface HealthDto {
   ok: boolean;
   time: string;
   node: string;
-  milestone: 'm1';
+  milestone: 'm2';
   db: 'ok' | 'error';
   repo: {
     root: string;
@@ -242,7 +260,7 @@ export interface HealthDto {
 }
 
 export interface CapabilitiesDto {
-  milestone: 'm1';
+  milestone: 'm2';
   matchers: string[];
   features: {
     manifest: 'ok';
@@ -250,13 +268,29 @@ export interface CapabilitiesDto {
     diff: 'ok';
     baselines: 'ok';
     glossary: 'ok';
-    reviewQueue: 'read_only';
-    llm: 'milestone-2';
-    writeback: 'milestone-2';
-    validation: 'milestone-2';
-    build: 'milestone-2';
+    reviewQueue: 'ok';
+    decisions: 'ok';
+    validation: 'ok';
+    llm: 'ok';
+    writeback: 'ok';
+    legacy: 'ok';
+    reports: 'ok';
+    build: 'ok';
   };
   categories: Category[];
+}
+
+export interface SafeWordsPreviewDto {
+  path: string;
+  exists: boolean;
+  schemaVersion: number | null;
+  updatedAt: string | null;
+  count: number;
+  replacements: Array<{
+    from: string;
+    to: { sfw: string | null; sfc: string | null };
+  }>;
+  error: string | null;
 }
 
 export interface SettingsDto {
@@ -266,6 +300,25 @@ export interface SettingsDto {
   dbPath: string;
   glossaryPath: string;
   packageRoot: string;
+  llm: LlmSettingsDto;
+  validation: ValidationThresholds;
+  safeWords: SafeWordsPreviewDto;
+  writeback: {
+    paths: { main: string; sfw: string; sfc: string };
+    backupDir: string;
+  };
+  build: {
+    scriptPath: string;
+    prerequisites: BuildPrerequisiteDto[];
+    ready: boolean;
+  };
+}
+
+export interface BuildPrerequisiteDto {
+  id: string;
+  label: string;
+  path: string;
+  ok: boolean;
 }
 
 export interface ApiErrorDetail {
@@ -315,3 +368,392 @@ export interface VersionListResponse {
 export interface JobAcceptedResponse {
   jobId: string;
 }
+
+// ---------------------------------------------------------------------------
+// 里程碑 2：候选 / 裁决 / 校验 / 写回 / 翻旧账 / 打包
+// ---------------------------------------------------------------------------
+
+export const CANDIDATE_VERDICTS = ['KEEP', 'MODIFY', 'REVIEW', 'SKIP'] as const;
+export type CandidateVerdict = (typeof CANDIDATE_VERDICTS)[number];
+
+export const DECISION_VERDICTS = ['keep', 'modify', 'skip'] as const;
+export type DecisionVerdict = (typeof DECISION_VERDICTS)[number];
+
+export const VALIDATION_STATUSES = ['ok', 'warn', 'error', 'skipped'] as const;
+export type ValidationStatus = (typeof VALIDATION_STATUSES)[number];
+
+export const VALIDATION_RULES = [
+  'placeholder',
+  'format_code',
+  'newline',
+  'whitespace',
+  'length',
+  'term',
+  'empty',
+] as const;
+export type ValidationRule = (typeof VALIDATION_RULES)[number];
+
+export interface ValidationThresholds {
+  maxLengthRatio: number;
+  minLengthRatio: number;
+  maxChars: number;
+}
+
+export interface ValidationIssue {
+  rule: ValidationRule;
+  severity: Severity;
+  layer: Layer;
+  message: string;
+  expected?: string;
+  actual?: string;
+  glossaryId?: string;
+}
+
+export interface CandidateDto {
+  verdict: CandidateVerdict;
+  value: string | null;
+  evidenceKeys: string[];
+  confidence: number | null;
+  risks: string[];
+  model: string;
+  promptVersion: string;
+  cached: boolean;
+  createdAt: string;
+}
+
+export interface DecisionDto {
+  verdict: DecisionVerdict;
+  finalValue: string | null;
+  note: string | null;
+  actor: string;
+  revision: number;
+  decidedAt: string;
+  batchId: string | null;
+}
+
+export interface DecisionRevisionDto {
+  id: number;
+  key: string;
+  revision: number;
+  action: 'decided' | 'reworked' | 'bulk_accepted' | 'bulk_undone';
+  before: DecisionDto | null;
+  after: DecisionDto | null;
+  candidate: CandidateDto | null;
+  evidenceKeys: string[];
+  actor: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface EntryValidationDto {
+  status: ValidationStatus;
+  issues: ValidationIssue[];
+  inputsHash: string;
+  checkedAt: string;
+}
+
+export interface ReviewEntryDto extends QueueItem {
+  candidate: CandidateDto | null;
+  decision: DecisionDto | null;
+  validation: EntryValidationDto | null;
+}
+
+export interface ValidationSummary {
+  error: number;
+  warn: number;
+  ok: number;
+  skipped: number;
+  pending: number;
+}
+
+export interface WritebackLayerStats {
+  added: number;
+  changed: number;
+  kept: number;
+  removed: number;
+}
+
+export interface WritebackStats {
+  main: WritebackLayerStats;
+  sfw: WritebackLayerStats;
+  sfc: WritebackLayerStats;
+  legacy: { main: number; sfw: number; sfc: number };
+  totalKeys: number;
+}
+
+export interface WritebackBlocker {
+  code: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export interface WritebackInputs {
+  files: Record<Layer, string>;
+  glossaryHash: string;
+  safeWordsHash: string;
+  decisionsDigest: string;
+  correctionsDigest: string;
+}
+
+export interface WritebackDiffEntry {
+  key: string;
+  before: string | null;
+  after: string | null;
+}
+
+export interface WritebackDiffs {
+  main: WritebackDiffEntry[];
+  sfw: WritebackDiffEntry[];
+  sfc: WritebackDiffEntry[];
+  truncated: Record<Layer, boolean>;
+}
+
+export interface WritebackPreviewDto {
+  writebackId: string;
+  stats: WritebackStats;
+  blockers: WritebackBlocker[];
+  warnings: WritebackBlocker[];
+  idempotent: boolean;
+  inputs: WritebackInputs;
+  diffs: WritebackDiffs;
+}
+
+export interface WritebackAuditCheck {
+  id: string;
+  status: 'ok' | 'fail';
+  detail: string;
+}
+
+export interface WritebackAudit {
+  status: 'ok' | 'issues';
+  checks: WritebackAuditCheck[];
+  completedAt: string;
+}
+
+export interface WritebackFileInfo {
+  path: string;
+  sha1: string;
+  backup: string | null;
+}
+
+export interface WritebackDto {
+  id: string;
+  runId: string;
+  status: 'preview' | 'applied' | 'audited' | 'rolled_back' | 'failed';
+  stats: WritebackStats;
+  blockers: WritebackBlocker[];
+  warnings: WritebackBlocker[];
+  inputs: WritebackInputs;
+  audit: WritebackAudit | null;
+  backupDir: string | null;
+  outputSha1: Record<Layer, string> | null;
+  createdBy: string | null;
+  createdAt: string;
+  appliedAt: string | null;
+  auditedAt: string | null;
+  rolledBackAt: string | null;
+}
+
+export interface WritebackApplyDto {
+  writeback: WritebackDto;
+  files: Record<Layer, WritebackFileInfo>;
+  audit: WritebackAudit;
+}
+
+export interface LegacyCorrectionDto {
+  id: string;
+  runId: string;
+  layer: Layer;
+  key: string;
+  beforeValue: string | null;
+  afterValue: string;
+  note: string | null;
+  actor: string;
+  status: 'draft' | 'applied' | 'discarded';
+  validation: { status: ValidationStatus | null; issues: ValidationIssue[] };
+  createdAt: string;
+  updatedAt: string;
+  appliedAt: string | null;
+}
+
+export interface LegacyHitDto {
+  layer: Layer;
+  key: string;
+  value: string;
+  inRun: boolean;
+  hasDecision: boolean;
+  hasCorrection: boolean;
+}
+
+export interface LegacySearchResponse {
+  total: number;
+  page: number;
+  pageSize: number;
+  items: LegacyHitDto[];
+}
+
+export interface BuildOutputDto {
+  path: string;
+  size: number;
+  sha1: string;
+  modifiedAt: string;
+}
+
+export interface BuildDto {
+  id: string;
+  runId: string;
+  writebackId: string | null;
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  target: string;
+  log: string | null;
+  outputs: BuildOutputDto[];
+  error: { code: string; message: string } | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface LlmCapabilityDto {
+  endpoint: string;
+  model: string;
+  identifier: string;
+  responsesSchema: boolean;
+  chatSchema: boolean;
+  chatObject: boolean;
+  checkedAt: string;
+  lastError: string | null;
+  /** 已实际探测的档位；未探测的布尔位不代表“不支持”。 */
+  tested: string[];
+}
+
+export interface LlmSettingsDto {
+  baseUrl: string;
+  model: string;
+  apiKeySet: boolean;
+  apiKeySource: 'settings' | 'env' | 'none';
+  temperature: number;
+  maxTokens: number;
+  batchSize: number;
+  roundBudgetUsd: number;
+  usdPerMInput: number;
+  usdPerMOutput: number;
+  promptVersion: string;
+  formatProfile: 'auto' | 'responses' | 'chat' | 'object';
+  timeoutMs: number;
+  capabilities: LlmCapabilityDto[];
+}
+
+export interface LlmTestResponse {
+  ok: boolean;
+  baseUrl: string;
+  model: string;
+  elapsedMs: number;
+  reply: string | null;
+  error: { code: string; message: string } | null;
+}
+
+export interface LlmBatchDto {
+  id: string;
+  runId: string;
+  batchKey: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'skipped_budget';
+  model: string;
+  promptVersion: string;
+  glossaryHash: string;
+  apiStyle: 'chat' | 'responses';
+  formatMode: 'json_schema' | 'json_object' | 'none';
+  entryCount: number;
+  cached: boolean;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  usd: number | null;
+  error: { code: string; message: string } | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface LlmBatchesResponse {
+  items: LlmBatchDto[];
+  total: number;
+  summary: {
+    batches: number;
+    succeeded: number;
+    failed: number;
+    skippedBudget: number;
+    cached: number;
+    inputTokens: number;
+    outputTokens: number;
+    usd: number;
+    priced: boolean;
+  };
+}
+
+export interface GenerateResultDto {
+  batches: number;
+  failed: number;
+  skippedBudget: number;
+  cached: number;
+  apiStyle: 'chat' | 'responses' | 'none';
+  formatMode: 'json_schema' | 'json_object' | 'none';
+  tokens: { input: number; output: number };
+  usd: number;
+  budgetExceeded: boolean;
+  unsupportedFormats: number;
+}
+
+export interface GlossaryImpactDto {
+  glossaryId: string;
+  runId: string | null;
+  main: number;
+  sfw: number;
+  sfc: number;
+  candidates: number;
+  decisions: number;
+}
+
+export interface BulkAcceptSkipped {
+  key: string;
+  reason: string;
+}
+
+export interface BulkAcceptResponse {
+  batchId: string;
+  accepted: number;
+  skipped: BulkAcceptSkipped[];
+}
+
+export interface ApplyTermResponse {
+  value: string;
+  replacements: Array<{ glossaryId: string; from: string; to: string }>;
+}
+
+export interface WritebackReportBundle {
+  run: RunDetailDto;
+  writeback: WritebackDto;
+  corrections: LegacyCorrectionDto[];
+  decisions: DecisionDto[];
+}
+
+export interface ValidationReportResponse {
+  runId: string;
+  total: number;
+  page: number;
+  pageSize: number;
+  summary: ValidationSummary;
+  thresholds: ValidationThresholds;
+  glossary: GlossaryMetaDto;
+  items: Array<{
+    key: string;
+    category: Category;
+    en: string | null;
+    zh: string | null;
+    value: string | null;
+    status: ValidationStatus | 'pending';
+    issues: ValidationIssue[];
+    checkedAt: string | null;
+  }>;
+}
+
+export type ReportFormat = 'md' | 'json';
+

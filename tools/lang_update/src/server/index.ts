@@ -43,7 +43,7 @@ async function main(): Promise<void> {
 
   const url = `http://${config.host}:${config.port}`;
   const lines = [
-    '语言更新工作台（里程碑 1）已启动',
+    '语言更新工作台（里程碑 2）已启动',
     `  地址：${url}`,
     `  仓库根：${config.repoRoot}`,
     `  数据目录：${config.dataDir}`,

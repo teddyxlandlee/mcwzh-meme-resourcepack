@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import type {
   GlossaryDeleteResponse,
   GlossaryEntryDto,
+  GlossaryImpactDto,
   GlossaryListResponse,
   GlossaryMutationResponse,
   GlossaryRevisionDto,
@@ -30,6 +32,7 @@ function formatTime(iso: string | null): string {
 }
 
 export function GlossaryPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [status, setStatus] = useState('active');
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
@@ -46,6 +49,26 @@ export function GlossaryPage() {
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<GlossaryEntryDto | null>(null);
+  const [prefill, setPrefill] = useState<Partial<GlossaryFormValues> | null>(null);
+  const [impactFor, setImpactFor] = useState<GlossaryEntryDto | null>(null);
+  const impact = useApi<GlossaryImpactDto>(
+    impactFor ? `/api/glossary/${impactFor.id}/impact` : null,
+  );
+
+  // 从评审页“存为术语”跳转：预填英文 / 官方中文 / 最终值。
+  useEffect(() => {
+    if (searchParams.get('prefill') !== '1') return;
+    setPrefill({
+      en: searchParams.get('en') ?? '',
+      zhCn: searchParams.get('zhCn') ?? '',
+      zhMeme: searchParams.get('zhMeme') ?? '',
+    });
+    setEditing(null);
+    setFormOpen(true);
+    const next = new URLSearchParams(searchParams);
+    for (const key of ['prefill', 'en', 'zhCn', 'zhMeme']) next.delete(key);
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -168,6 +191,7 @@ export function GlossaryPage() {
             className="btn btn-primary"
             onClick={() => {
               setEditing(null);
+              setPrefill(null);
               setFormOpen(true);
             }}
           >
@@ -436,6 +460,57 @@ export function GlossaryPage() {
           <p>删除「{pending.entry.en}」（{pending.entry.status}）。修订史保留，不影响已发布文件。</p>
         )}
       </ConfirmDialog>
+
+      {impactFor && (
+        <div className="drawer-backdrop" onClick={() => setImpactFor(null)}>
+          <aside className="drawer" onClick={(event) => event.stopPropagation()}>
+            <div className="drawer-header">
+              <div>
+                <div className="mono drawer-key">{impactFor.en}</div>
+                <div className="muted">术语影响面</div>
+              </div>
+              <button type="button" className="btn btn-ghost" onClick={() => setImpactFor(null)}>
+                关闭
+              </button>
+            </div>
+            <p className="hint">
+              改这个术语会牵动：主文件 / sfw / sfc 里包含它的值，以及本轮候选与已裁决。
+            </p>
+            {impact.loading && <div className="muted">统计中…</div>}
+            {impact.error && <div className="banner banner-error">{impact.error}</div>}
+            {impact.data && (
+              <table className="table">
+                <tbody>
+                  <tr>
+                    <td>主文件</td>
+                    <td>{impact.data.main} 条</td>
+                  </tr>
+                  <tr>
+                    <td>sfw</td>
+                    <td>{impact.data.sfw} 条</td>
+                  </tr>
+                  <tr>
+                    <td>sfc</td>
+                    <td>{impact.data.sfc} 条</td>
+                  </tr>
+                  <tr>
+                    <td>本轮候选</td>
+                    <td>{impact.data.candidates} 条</td>
+                  </tr>
+                  <tr>
+                    <td>已裁决</td>
+                    <td>{impact.data.decisions} 条</td>
+                  </tr>
+                </tbody>
+              </table>
+            )}
+            {impact.data?.runId && <p className="muted small">统计 run：{impact.data.runId}</p>}
+            {impact.data && !impact.data.runId && (
+              <p className="muted small">还没有 run：只统计已发布三层。</p>
+            )}
+          </aside>
+        </div>
+      )}
 
       {revisionsFor && (
         <div className="drawer-backdrop" onClick={() => setRevisionsFor(null)}>

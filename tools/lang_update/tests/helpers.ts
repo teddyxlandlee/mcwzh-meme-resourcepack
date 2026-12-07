@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { zipSync, strToU8 } from 'fflate';
 import { loadConfig, type AppConfig } from '../src/server/config';
@@ -259,4 +259,56 @@ export function makeLayers(fixture: LanguageFixture): PublishedLayers {
     sfw: build('sfw', SFW_LAYER_PATH, fixture.sfw),
     sfc: build('sfc', SFC_LAYER_PATH, fixture.sfc),
   };
+}
+
+import { buildServices, type AppServices } from '../src/server/services';
+import { setSetting } from '../src/server/lib/settings';
+
+/** 用 fixture 的假 HTTP 起一套完整服务；测试不访问真实网络。 */
+export function makeServices(context: TestContext): AppServices {
+  return buildServices(context.db, context.config, {
+    fetchImpl: context.server.fetchImpl,
+  });
+}
+
+/** 创建 run 并跑完抓取 + 差异；返回 runId。 */
+export async function createDiffedRun(
+  services: AppServices,
+  versionId = '26.4-rc-1',
+): Promise<string> {
+  const { run } = await services.runs.create(versionId, 'tester');
+  await services.runs.fetchAndDiff(run.id, false);
+  return run.id;
+}
+
+/** 写一份测试专用 safe-words.json，并把设置指向它。 */
+export function writeSafeWords(
+  context: TestContext,
+  replacements: Array<{ from: string; to: { sfw: string | null; sfc: string | null } }>,
+): string {
+  const path = join(context.dir, 'safe-words.json');
+  writeFileSync(
+    path,
+    JSON.stringify(
+      { schemaVersion: 1, updatedAt: '2026-12-06T00:00:00.000Z', replacements },
+      null,
+      2,
+    ),
+  );
+  setSetting(context.db, 'safeWordsFile', path);
+  return path;
+}
+
+/** 读取仓库里的某一层，便于断言写回结果。 */
+export function readLayer(
+  context: TestContext,
+  layer: 'main' | 'sfw' | 'sfc',
+): Record<string, string> {
+  const relPath =
+    layer === 'main'
+      ? MAIN_LAYER_PATH
+      : layer === 'sfw'
+        ? SFW_LAYER_PATH
+        : SFC_LAYER_PATH;
+  return JSON.parse(readFileSync(join(context.repoRoot, relPath), 'utf8')) as Record<string, string>;
 }

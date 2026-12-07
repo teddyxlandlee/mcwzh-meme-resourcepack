@@ -1,4 +1,4 @@
-export type BadgeKind = 'category' | 'term' | 'run' | 'glossary' | 'severity' | 'job';
+export type BadgeKind = 'category' | 'term' | 'run' | 'glossary' | 'severity' | 'job' | 'capability';
 
 interface BadgeInfo {
   label: string;
@@ -24,7 +24,16 @@ const MAPS: Record<BadgeKind, Record<string, BadgeInfo>> = {
     fetching: { label: '抓取中', tone: 'blue' },
     fetched: { label: '已抓取', tone: 'blue' },
     diffing: { label: '计算差异', tone: 'violet' },
-    diffed: { label: '已完成', tone: 'green' },
+    diffed: { label: '差异完成', tone: 'green' },
+    generating: { label: '生成中', tone: 'blue' },
+    generated: { label: '已生成', tone: 'blue' },
+    reviewing: { label: '评审中', tone: 'violet' },
+    validating: { label: '校验中', tone: 'blue' },
+    validated: { label: '已校验', tone: 'violet' },
+    applied: { label: '已写回', tone: 'amber' },
+    audited: { label: '复查通过', tone: 'green' },
+    built: { label: '已打包', tone: 'green' },
+    rolled_back: { label: '已撤回', tone: 'amber' },
     failed: { label: '失败', tone: 'red' },
   },
   glossary: {
@@ -43,6 +52,10 @@ const MAPS: Record<BadgeKind, Record<string, BadgeInfo>> = {
     succeeded: { label: '成功', tone: 'green' },
     failed: { label: '失败', tone: 'red' },
     canceled: { label: '已取消', tone: 'neutral' },
+  },
+  capability: {
+    true: { label: '可用', tone: 'green' },
+    false: { label: '不支持', tone: 'red' },
   },
 };
 
