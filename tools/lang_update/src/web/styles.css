@@ -1337,3 +1337,64 @@ code,
   color: var(--muted);
   cursor: not-allowed;
 }
+
+.safe-word-history {
+  width: min(980px, 100%);
+}
+
+.order-mode {
+  width: auto;
+  padding: 4px 8px;
+}
+
+.candidate-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quick-accept {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--ok);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.quick-accept:hover:not(:disabled) {
+  background: var(--ok-soft);
+  border-color: var(--ok);
+}
+
+.quick-accept:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.pager-pages {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.pager-page {
+  min-width: 32px;
+  padding: 5px 8px;
+}
+
+.pager-ellipsis {
+  color: var(--muted);
+  padding: 0 4px;
+}

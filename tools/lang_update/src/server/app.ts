@@ -15,6 +15,7 @@ import { registerJobRoutes } from './routes/jobs';
 import { registerLegacyRoutes } from './routes/legacy';
 import { registerLlmRoutes } from './routes/llm';
 import { registerRunRoutes } from './routes/runs';
+import { registerSafeWordRoutes } from './routes/safe-words';
 import { registerSystemRoutes } from './routes/system';
 import { registerValidationRoutes } from './routes/validation';
 import { registerVersionRoutes } from './routes/versions';
@@ -46,6 +47,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   await registerBaselineRoutes(app, services);
   await registerGlossaryRoutes(app, services);
   await registerGlossaryImpactRoutes(app, services);
+  await registerSafeWordRoutes(app, services);
   await registerJobRoutes(app, services);
   await registerDecisionRoutes(app, services);
   await registerLlmRoutes(app, services);

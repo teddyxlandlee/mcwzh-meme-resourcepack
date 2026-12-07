@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/server/app';
 import { buildServices, type AppServices } from '../src/server/services';
 import { sha1Hex } from '../src/server/lib/hash';
-import { createTestContext, type TestContext } from './helpers';
+import { createTestContext, writeSafeWords, type TestContext } from './helpers';
 
 let ctx: TestContext | null = null;
 let app: FastifyInstance | null = null;
@@ -151,6 +151,137 @@ describe('HTTP API', () => {
       payload: { versionId: '26.4-rc-1' },
     });
     expect(allowed.statusCode).toBe(201);
+  });
+
+  it('安全词 CRUD 与追溯', async () => {
+    if (!app || !ctx) throw new Error('app 未初始化');
+    writeSafeWords(ctx, []);
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/safe-words',
+      payload: { from: '死', sfc: '失败', note: '初建' },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().revision.action).toBe('create');
+
+    const list = await app.inject({ method: 'GET', url: '/api/safe-words' });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().replacements).toEqual([{ from: '死', sfw: null, sfc: '失败' }]);
+
+    const updated = await app.inject({
+      method: 'POST',
+      url: '/api/safe-words/update',
+      payload: { originalFrom: '死', from: '死亡', sfc: '失败' },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().revision.action).toBe('update');
+
+    const revisions = await app.inject({
+      method: 'GET',
+      url: `/api/safe-words/revisions?from=${encodeURIComponent('死亡')}&limit=10`,
+    });
+    expect(revisions.statusCode).toBe(200);
+    expect(
+      (revisions.json().items as Array<{ action: string }>).map((item) => item.action),
+    ).toEqual(['update', 'create']);
+
+    const removed = await app.inject({
+      method: 'POST',
+      url: '/api/safe-words/delete',
+      payload: { from: '死亡', note: '清理' },
+    });
+    expect(removed.statusCode).toBe(200);
+    expect(removed.json().revision.action).toBe('delete');
+
+    const after = await app.inject({ method: 'GET', url: '/api/safe-words' });
+    expect(after.json().replacements).toEqual([]);
+  });
+
+  it('安全词空串目标与 null 区分', async () => {
+    if (!app || !ctx) throw new Error('app 未初始化');
+    writeSafeWords(ctx, []);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/safe-words',
+      payload: { from: '♂', sfw: '', sfc: '' },
+    });
+    expect(created.statusCode).toBe(201);
+
+    const list = await app.inject({ method: 'GET', url: '/api/safe-words' });
+    expect(list.json().replacements).toEqual([{ from: '♂', sfw: '', sfc: '' }]);
+
+    const nullTarget = await app.inject({
+      method: 'POST',
+      url: '/api/safe-words',
+      payload: { from: '死', sfw: null, sfc: '' },
+    });
+    expect(nullTarget.statusCode).toBe(201);
+    const after = await app.inject({ method: 'GET', url: '/api/safe-words' });
+    expect(
+      (after.json().replacements as Array<{ from: string; sfw: string | null; sfc: string | null }>).find(
+        (word) => word.from === '死',
+      ),
+    ).toEqual({ from: '死', sfw: null, sfc: '' });
+  });
+
+  it('安全词顺序模式与重排', async () => {
+    if (!app || !ctx) throw new Error('app 未初始化');
+    writeSafeWords(ctx, []);
+
+    for (const [from, sfc] of [
+      ['死', '失败'],
+      ['啊我死了', '失败了'],
+    ] as const) {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/safe-words',
+        payload: { from, sfc },
+      });
+      expect(created.statusCode).toBe(201);
+    }
+
+    const manual = await app.inject({
+      method: 'POST',
+      url: '/api/safe-words/mode',
+      payload: { orderMode: 'manual', note: '需要手动排序' },
+    });
+    expect(manual.statusCode).toBe(200);
+    expect(manual.json().revision.mode).toBe('manual');
+
+    const reordered = await app.inject({
+      method: 'POST',
+      url: '/api/safe-words/reorder',
+      payload: { froms: ['死', '啊我死了'] },
+    });
+    expect(reordered.statusCode).toBe(200);
+    expect(reordered.json().revision.order).toEqual(['死', '啊我死了']);
+
+    const list = await app.inject({ method: 'GET', url: '/api/safe-words' });
+    expect(list.json().orderMode).toBe('manual');
+    expect(
+      (list.json().replacements as Array<{ from: string }>).map((word) => word.from),
+    ).toEqual(['死', '啊我死了']);
+
+    const orders = await app.inject({
+      method: 'GET',
+      url: '/api/safe-words/order-revisions?limit=10',
+    });
+    expect(orders.statusCode).toBe(200);
+    expect(
+      (orders.json().items as Array<{ mode: string }>).map((item) => item.mode),
+    ).toEqual(['manual', 'manual']);
+
+    const auto = await app.inject({
+      method: 'POST',
+      url: '/api/safe-words/mode',
+      payload: { orderMode: 'auto' },
+    });
+    expect(auto.statusCode).toBe(200);
+    const sorted = await app.inject({ method: 'GET', url: '/api/safe-words' });
+    expect(
+      (sorted.json().replacements as Array<{ from: string }>).map((word) => word.from),
+    ).toEqual(['啊我死了', '死']);
   });
 
   it('已发布值精确查询：旁证展开用', async () => {

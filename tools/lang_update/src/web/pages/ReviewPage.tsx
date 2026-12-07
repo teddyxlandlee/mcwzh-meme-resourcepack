@@ -11,7 +11,7 @@ import type {
   RunDetailDto,
 } from '../../shared/domain';
 import { formatCount, formatDateTime, formatMoney } from '../../shared/money';
-import { ApiRequestError, apiGet, apiPost, errorText } from '../api/client';
+import { ApiRequestError, apiGet, apiPatch, apiPost, errorText } from '../api/client';
 import { AttemptDrawer } from '../components/AttemptDrawer';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EntryDrawer } from '../components/EntryDrawer';
@@ -21,6 +21,7 @@ import { PublishedSearchDialog } from '../components/PublishedSearchDialog';
 import { QueueTable } from '../components/QueueTable';
 import { StatusBadge } from '../components/StatusBadge';
 import { StepBar } from '../components/StepBar';
+import { pageItems } from '../lib/pagination';
 import { useApi } from '../hooks/useApi';
 import { useJobStream } from '../hooks/useJobStream';
 
@@ -96,6 +97,7 @@ export function ReviewPage() {
   const [bulkResult, setBulkResult] = useState<BulkAcceptResponse | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [batchRetryBusy, setBatchRetryBusy] = useState<string | null>(null);
+  const [quickBusyKey, setQuickBusyKey] = useState<string | null>(null);
   const [attemptBatch, setAttemptBatch] = useState<{ id: string; key: string } | null>(null);
   const [termOpen, setTermOpen] = useState(false);
   const [termPrefill, setTermPrefill] = useState<Partial<GlossaryFormValues> | null>(null);
@@ -247,6 +249,44 @@ export function ReviewPage() {
     }
   };
 
+  const quickAccept = async (entry: ReviewEntryDto): Promise<void> => {
+    const candidate = entry.candidate;
+    if (!candidate || entry.decision || candidate.verdict === 'REVIEW') return;
+    if (candidate.verdict === 'MODIFY' && !(candidate.value?.trim().length ?? 0)) return;
+    if (quickBusyKey !== null) return;
+    const verdict =
+      candidate.verdict === 'KEEP' ? 'keep' : candidate.verdict === 'MODIFY' ? 'modify' : 'skip';
+    setQuickBusyKey(entry.key);
+    setNotice(null);
+    try {
+      await apiPatch(`/api/runs/${runId}/entries/${encodeURIComponent(entry.key)}`, {
+        verdict,
+        value: verdict === 'modify' ? candidate.value : undefined,
+      });
+      setNotice({
+        tone: 'ok',
+        text:
+          verdict === 'keep'
+            ? `已采纳 AI 建议：${entry.key} 跟官方。`
+            : verdict === 'skip'
+              ? `已采纳 AI 建议：${entry.key} 跳过。`
+              : `已采纳 AI 建议：${entry.key} 改写为「${candidate.value ?? ''}」。`,
+      });
+      reload();
+      if (selected?.key === entry.key) {
+        void apiGet<ReviewEntryDto>(
+          `/api/runs/${runId}/entries/${encodeURIComponent(entry.key)}`,
+        )
+          .then(setSelected)
+          .catch(() => undefined);
+      }
+    } catch (error) {
+      setNotice({ tone: 'error', text: errorText(error) });
+    } finally {
+      setQuickBusyKey(null);
+    }
+  };
+
   const runBulkAccept = async (): Promise<void> => {
     setBulkBusy(true);
     setNotice(null);
@@ -298,6 +338,10 @@ export function ReviewPage() {
 
   const total = entries.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+  useEffect(() => {
+    if (entries.data && page > totalPages) setPage(totalPages);
+  }, [entries.data, page, totalPages]);
   const counts = entries.data?.counts;
   const batchSummary = batches.data?.summary;
   const visibleBatches = (batches.data?.items ?? []).filter((batch) => !batch.supersededBy);
@@ -700,6 +744,8 @@ export function ReviewPage() {
               setSelected(item);
               setTermSaved(null);
             }}
+            onQuickAccept={(item) => void quickAccept(item)}
+            quickBusyKey={quickBusyKey}
           />
         )}
         {entries.data && entries.data.items.length === 0 && (
@@ -712,14 +758,45 @@ export function ReviewPage() {
         )}
 
         <div className="pager">
-          <button
-            type="button"
-            className="btn btn-small"
-            disabled={page <= 1}
-            onClick={() => setPage((value) => Math.max(1, value - 1))}
-          >
-            上一页
-          </button>
+          <div className="pager-pages">
+            <button
+              type="button"
+              className="btn btn-small"
+              disabled={page <= 1}
+              onClick={() => setPage((value) => Math.max(1, value - 1))}
+            >
+              上一页
+            </button>
+            {pageItems(page, totalPages).map((item) =>
+              typeof item === 'number' ? (
+                <button
+                  key={`page-${item}`}
+                  type="button"
+                  className={
+                    item === page
+                      ? 'btn btn-small pager-page btn-primary'
+                      : 'btn btn-small pager-page'
+                  }
+                  aria-current={item === page ? 'page' : undefined}
+                  onClick={() => setPage(item)}
+                >
+                  {item}
+                </button>
+              ) : (
+                <span key={item} className="pager-ellipsis">
+                  …
+                </span>
+              ),
+            )}
+            <button
+              type="button"
+              className="btn btn-small"
+              disabled={page >= totalPages}
+              onClick={() => setPage((value) => value + 1)}
+            >
+              下一页
+            </button>
+          </div>
           <span className="muted">
             第 {page} / {totalPages} 页 · 共 {total} 条
           </span>
@@ -747,14 +824,6 @@ export function ReviewPage() {
             </select>
             <span className="muted">条</span>
           </label>
-          <button
-            type="button"
-            className="btn btn-small"
-            disabled={page >= totalPages}
-            onClick={() => setPage((value) => value + 1)}
-          >
-            下一页
-          </button>
         </div>
       </section>
 

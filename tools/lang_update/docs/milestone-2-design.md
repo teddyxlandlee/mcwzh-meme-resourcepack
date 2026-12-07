@@ -113,7 +113,7 @@
 
 ```text
 tools/lang_update/
-├── safe-words.json                     # 通用安全词对照（提交；M2 手工编辑）
+├── safe-words.json                     # 通用安全词对照（提交；网页可编辑，文件仍是运行态来源）
 ├── src/
 │   ├── shared/
 │   │   ├── domain.ts                   # 追加 Candidate / Decision / Validation / Writeback / Build 类型
@@ -471,7 +471,7 @@ decision 缺失   → null（待办，阻断写回）
    a. 术语安全版：把基值里出现的该术语 zhMeme / zhCn 替换成该层变体
       · sfw 用 term.sfw；没有就不建 sfw 条目
       · sfc 用 term.sfc ?? term.sfw；都没有就不建 sfc 条目
-   b. 通用安全词：按 safe-words.json 的顺序做字面替换
+   b. 通用安全词：`orderMode=auto` 时按原文长度从长到短做字面替换，避免短词抢先命中；`manual` 时按列表顺序；目标 `null`=该层不替换，``=替换为空串
    c. 回退：结果等于主值 → 不建覆盖条目（玩家看到主文件值）
 ```
 
@@ -1474,7 +1474,7 @@ export function buildWritebackPlan(deps: {
 - LLM：base URL、模型、Key（密码框，占位显示“已保存/未设置”）、温度、maxTokens、批次大小、预算、计价、超时、格式档位（auto / responses / chat / object）；“试连”与“重新探测”按钮。
 - 能力矩阵：按 endpoint+model 展示 Responses schema / Chat schema / Chat object 是否可用、最近探测时间与错误；“重新探测”会清空缓存后重试。
 - 校验：长度比上下限、绝对长度上限。
-- 安全词：显示 `safe-words.json` 路径、条数、只读预览（M2 手工编辑）。
+- 安全词：显示 `safe-words.json` 路径、条数；增删改与历史在独立「安全词」页，写 `safe_word_revisions`。
 - 路径与能力状态沿用 M1。
 
 ---
@@ -1584,7 +1584,7 @@ export function buildWritebackPlan(deps: {
 | 绝对长度 | 200 字符 | 设置页 |
 | 批量接受上限 | 200（硬上限 500） | 请求参数 |
 | 备份保留 | 全部保留 | `data/backups/`，M3 再做清理 |
-| 安全词文件 | `<包>/safe-words.json` | 设置页可改路径；M2 手工编辑 |
+| 安全词文件 | `<包>/safe-words.json` | 设置页可改路径；网页可编辑，文件仍是运行态来源 |
 
 `safe-words.json` 初始结构：
 

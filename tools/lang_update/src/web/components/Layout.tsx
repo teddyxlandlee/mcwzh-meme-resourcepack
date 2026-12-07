@@ -15,6 +15,7 @@ export function Layout({ children }: { children: ReactNode }) {
             总览
           </NavLink>
           <NavLink to="/glossary">术语表</NavLink>
+          <NavLink to="/safe-words">安全词</NavLink>
           <NavLink to="/settings">设置</NavLink>
         </nav>
       </header>

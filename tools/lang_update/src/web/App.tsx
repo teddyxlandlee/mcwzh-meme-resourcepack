@@ -5,6 +5,7 @@ import { GlossaryPage } from './pages/GlossaryPage';
 import { LegacyPage } from './pages/LegacyPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { ReviewPage } from './pages/ReviewPage';
+import { SafeWordsPage } from './pages/SafeWordsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ValidationPage } from './pages/ValidationPage';
 import { WritebackPage } from './pages/WritebackPage';
@@ -20,6 +21,7 @@ export function App() {
         <Route path="/runs/:runId/legacy" element={<LegacyPage />} />
         <Route path="/runs/:runId/build" element={<BuildPage />} />
         <Route path="/glossary" element={<GlossaryPage />} />
+        <Route path="/safe-words" element={<SafeWordsPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

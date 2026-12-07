@@ -216,6 +216,49 @@ export const legacyUpdateSchema = z.object({
 
 export type LegacyUpdateInput = z.infer<typeof legacyUpdateSchema>;
 
+const safeWordTarget = z.string().max(2000).nullable().optional();
+
+export const safeWordCreateSchema = z.object({
+  from: z.string().trim().min(1).max(500),
+  sfw: safeWordTarget,
+  sfc: safeWordTarget,
+  note: z.string().trim().max(2000).nullable().optional(),
+});
+
+export const safeWordUpdateSchema = safeWordCreateSchema.extend({
+  originalFrom: z.string().trim().min(1).max(500),
+});
+
+export const safeWordDeleteSchema = z.object({
+  from: z.string().trim().min(1).max(500),
+  note: z.string().trim().max(2000).nullable().optional(),
+});
+
+export const safeWordRevisionQuerySchema = z.object({
+  from: z.string().trim().max(500).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+export const safeWordModeSchema = z.object({
+  orderMode: z.enum(['auto', 'manual']),
+  note: z.string().trim().max(2000).nullable().optional(),
+});
+
+export type SafeWordModeInput = z.infer<typeof safeWordModeSchema>;
+
+export const safeWordReorderSchema = z.object({
+  froms: z.array(z.string().trim().min(1).max(500)).max(2000),
+  note: z.string().trim().max(2000).nullable().optional(),
+});
+
+export type SafeWordReorderInput = z.infer<typeof safeWordReorderSchema>;
+
+export const safeWordOrderRevisionQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+export type SafeWordRevisionQuery = z.infer<typeof safeWordRevisionQuerySchema>;
+
 export const buildSchema = z.object({
   target: z.literal('preset-all').default('preset-all'),
   confirm: z.literal(true),

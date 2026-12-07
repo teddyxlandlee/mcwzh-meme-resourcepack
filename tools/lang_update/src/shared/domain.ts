@@ -280,6 +280,49 @@ export interface CapabilitiesDto {
   categories: Category[];
 }
 
+export type SafeWordsOrderMode = 'auto' | 'manual';
+
+export interface SafeWordDto {
+  from: string;
+  sfw: string | null;
+  sfc: string | null;
+}
+
+export interface SafeWordsListDto {
+  path: string;
+  exists: boolean;
+  schemaVersion: number | null;
+  updatedAt: string | null;
+  error: string | null;
+  /** auto = 原文长度降序；manual = 按 replacements 数组顺序。 */
+  orderMode: SafeWordsOrderMode;
+  /** 按实际应用顺序返回。 */
+  replacements: SafeWordDto[];
+}
+
+export interface SafeWordRevisionDto {
+  id: number;
+  action: 'create' | 'update' | 'delete';
+  from: string;
+  to: string | null;
+  before: SafeWordDto | null;
+  after: SafeWordDto | null;
+  actor: string;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface SafeWordsOrderRevisionDto {
+  id: number;
+  mode: SafeWordsOrderMode;
+  beforeMode: SafeWordsOrderMode | null;
+  order: string[];
+  beforeOrder: string[] | null;
+  actor: string;
+  note: string | null;
+  createdAt: string;
+}
+
 export interface SafeWordsPreviewDto {
   path: string;
   exists: boolean;

@@ -47,7 +47,7 @@ pnpm start          # 单进程 http://127.0.0.1:43779，同时提供 API 与 SP
 | `pnpm dev` | 同时启动 API（tsx watch）与 Vite |
 | `pnpm build` | 构建前端与服务端 |
 | `pnpm start` | 启动生产进程（默认 `127.0.0.1:43779`） |
-| `pnpm test` | Vitest（124 个用例） |
+| `pnpm test` | Vitest（137 个用例） |
 | `pnpm typecheck` | 服务端 + 前端严格 TypeScript 检查 |
 | `pnpm clean` | 删除 `dist/` 与 `data/` |
 
@@ -98,7 +98,7 @@ pnpm start          # 单进程 http://127.0.0.1:43779，同时提供 API 与 SP
 
 ## 通用安全词
 
-`tools/lang_update/safe-words.json` 由人工维护，用于 `sfw` / `sfc` 覆盖层：
+`tools/lang_update/safe-words.json` 用于 `sfw` / `sfc` 覆盖层。网页「安全词」页可增删改，每次变更记 `safe_word_revisions`（before/after、经手人、备注、时间）；顺序模式与手动重排记 `safe_word_order_revisions`。文件仍是运行态来源，也可以手工编辑。
 
 ```json
 {
@@ -111,6 +111,12 @@ pnpm start          # 单进程 http://127.0.0.1:43779，同时提供 API 与 SP
 ```
 
 写回覆盖层的派生顺序：**显式翻旧账修正 > 已有值（一律保留） > 术语安全版 > 通用安全词 > 回退主文件（不建条目）**。术语缺某层变体时跳过该术语、继续安全词替换。
+
+安全词默认 `orderMode=auto`：按原文长度从长到短应用，避免「死」抢先替换「啊我死了」。切到 `manual` 后按文件/列表顺序应用，可用 ↑ / ↓ 重排；切回 auto 会重新按长度排序。顺序模式与重排都记历史。
+
+`safe-words.json` 里 `to.sfw` / `to.sfc` 的 `null` 表示“该层不替换”，`""` 表示“替换为空串（删除命中的原文）”。网页表单用“替换为空”复选框区分两者；留空且不勾选是 `null`，勾选后是 `""`。
+
+网页「安全词」页同时显示词条变更、顺序/模式变更和单个词条的历史；只有通过工作台发生的修改才进历史，外部手改文件不会自动补记。
 
 ## 目录与运行态
 
@@ -132,7 +138,7 @@ tools/lang_update/
 └── dist/                git 忽略：构建产物
 ```
 
-- `data/workbench.sqlite` 是运行态主库（WAL 同目录）。迁移 `0001_init.sql` / `0002_m2_pipeline.sql` / `0003_llm_telemetry_cost.sql` / `0004_llm_thinking.sql` / `0005_m21_stability_pricing.sql` / `0006_candidate_evidence_snapshot.sql` / `0007_decision_overlay_overrides.sql` 在事务内执行。
+- `data/workbench.sqlite` 是运行态主库（WAL 同目录）。迁移 `0001_init.sql` / `0002_m2_pipeline.sql` / `0003_llm_telemetry_cost.sql` / `0004_llm_thinking.sql` / `0005_m21_stability_pricing.sql` / `0006_candidate_evidence_snapshot.sql` / `0007_decision_overlay_overrides.sql` / `0008_safe_word_revisions.sql` / `0009_safe_word_order_revisions.sql` 在事务内执行。
 - `data/cache/versions/<id>/` 保留 `version.json`、`en_us.json`、`zh_cn.json`、`asset_index.json`，断网仍可重算差异。
 - `data/baselines/<id>/` 只保存显式归档的基线快照。
 - `data/backups/<writebackId>/` 保存每次写回前的三文件与 `manifest.json`（路径、sha1、大小）；撤回只允许最新一次写回，且文件 sha1 必须与写回输出一致。
@@ -145,6 +151,8 @@ tools/lang_update/
 - **生成稳定性**：`finish_reason=length` / `incomplete=max_output_tokens` 明确报 `LLM_OUTPUT_TRUNCATED`，不再伪装成“不是合法 JSON”；截断不按坏 JSON 重试，超过输出预算会切批。
 - **推理默认关闭**：`llm.reasoningEffort` 默认 `off`，不按模型名判断；关闭时 Chat 发 `thinking.type=disabled`、Responses 发 `reasoning.effort=none`，用户可手动选 `low/high/max`。
 - **人工裁决**：逐条 `keep / modify / skip`、行内改值、备注、打回、`套用术语`、`存为术语`（评审页内弹窗完成，不丢当前筛选/分页/抽屉；先落 draft，批准后参与匹配）；每条裁决写 `decision_revisions`（before/after + 候选快照 + 旁证 + 经手人）。
+- **评审翻页**：页码导航按 `1, 2, i-1, i, i+1, n-1, n` 展示，中间用省略号折叠；保留上一页/下一页和每页 20/50/100。
+- **AI 建议快收**：评审表 AI 建议文本后有小的 ✓ 按钮，可一键采纳 `KEEP` / `MODIFY` / `SKIP`；`REVIEW` 和已裁决行不显示，hover 会写清将保存的结论，保存后仍可在抽屉里修改或打回。
 - **单键覆盖层**：`keep` / `modify` 时可给该 key 显式填 sfw/sfc（留空 = 保留已发布值，否则按术语/安全词自动派生）；翻旧账修正仍压过裁决覆盖，两者不同时预演 `decision_overlay_conflict` 警告里点名并采用翻旧账值；skip 会清空覆盖值。
 - **旁证可查**：候选落库时同时保存生成时给模型的旁证快照（key、值、为什么选中、是否被引用），抽屉里点 key 看当前 main/sfw/sfc 值；“为什么是这几条”默认折叠，不抢正文。
 - **评审筛选**：关键词可限定在条目名 / 英文 / 官方中文 / AI 候选 / 我的裁决 / 当前值，或一次搜全部字段；按中文或英文搜一个核心词，能把被 key 字母序打散的派生词收拢到同一页。每页可选 20 / 50 / 100 条，偏好存在浏览器本地。
@@ -180,6 +188,14 @@ tools/lang_update/
 | GET | `/runs/:id/entries` | 评审队列（含候选/裁决/校验；可按裁决、校验、AI 结论、`q`+`qField` 字段关键词筛选） |
 | GET | `/runs/:id/entries/:key` | 单条详情 |
 | GET | `/runs/:id/published?keys=` | 按精确 key 批量查当前已发布 main/sfw/sfc 值（旁证展开） |
+| GET | `/safe-words` | 安全词列表（按应用顺序） |
+| POST | `/safe-words` | 新增安全词 |
+| POST | `/safe-words/update` | 修改/重命名安全词 |
+| POST | `/safe-words/delete` | 删除安全词 |
+| POST | `/safe-words/mode` | 切换自动 / 手动排序 |
+| POST | `/safe-words/reorder` | 手动模式下重排（提交完整 from 顺序） |
+| GET | `/safe-words/revisions?from=` | 安全词变更历史（含旧名链） |
+| GET | `/safe-words/order-revisions` | 顺序模式 / 重排历史 |
 | PATCH | `/runs/:id/entries/:key` | 单条裁决（乐观锁 `expectedRevision`；可选 `sfwValue` / `sfcValue` 单键覆盖层） |
 | POST | `/runs/:id/entries/:key/rework` | 打回待办 |
 | POST | `/runs/:id/entries/:key/apply-term` | 套用术语，返回建议值 |
@@ -221,12 +237,12 @@ tools/lang_update/
 ## 测试与验收
 
 ```bash
-pnpm test        # 124 个用例
+pnpm test        # 137 个用例
 pnpm typecheck
 pnpm build && pnpm start
 ```
 
-自动化测试覆盖（当前 124 项）：
+自动化测试覆盖（当前 137 项）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -240,11 +256,13 @@ pnpm build && pnpm start
 | `tests/llm.test.ts` | 三档降级与能力缓存、401 不降级、429 重试、坏 JSON 重试、batchSize/输出预算、截断识别、reasoning 默认关闭、官方/非官方计价、调用日志落库、失败批计费、失败批重切、缓存兼容、并发上限、旁证过滤/依据、旁证快照、缓存不计费、预算跳过、Key 脱敏 |
 | `tests/pricing.test.ts` | 官方端点白名单、第三方/别名不自动计价、峰谷时间 |
 | `tests/format.test.ts` | token 千分位、金额“估算/消费未知” |
+| `tests/pagination.test.ts` | 搜索式页码：少量全列、中间/首尾省略号、越界夹取 |
 | `tests/writeback.test.ts` | 保序/新键插入/不删历史键、已有覆盖值保留、裁决级 sfw/sfc 覆盖、覆盖冲突警告、术语→安全词派生、缺层变体跳过、阻断、备份、审计、幂等、PREVIEW_STALE、FILE_CHANGED、修正压过裁决 |
 | `tests/audit.test.ts` | 重复键扫描、非法 JSON、CRLF、键数减少、无关键被改、九项检查全通过 |
 | `tests/legacy.test.ts` | 三层搜索、修正旧值冲突、即时校验、丢弃/重建、写回 applied、撤回回 draft |
 | `tests/build.test.ts` | 前置检查、假 spawn、日志、产物扫描、mapping.json 恢复/删除、失败不冒充成功、审计门槛 |
-| `tests/api.test.ts` | Fastify inject：M1 全量 + M2 端点、错误码、队列读模型、批量/撤回、裁决覆盖层回读、校验任务、预演/报告、翻旧账 CRUD、已发布值查询、影响面、设置、打包前置 |
+| `tests/api.test.ts` | Fastify inject：M1 全量 + M2 端点、错误码、队列读模型、批量/撤回、裁决覆盖层回读、安全词 CRUD/历史、校验任务、预演/报告、翻旧账 CRUD、已发布值查询、影响面、设置、打包前置 |
+| `tests/safe-words.test.ts` | 增删改、文件写回、自动长词优先、手动重排、模式切换、重命名历史链、null 与空串目标区分、重复/双 null 拒绝 |
 
 测试全部用临时目录与假 HTTP / 假 spawn，不访问真实模型，也不写仓库语言文件（用 fixture 仓库副本）。
 

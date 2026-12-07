@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import type {
   CapabilitiesDto,
   LlmTestResponse,
@@ -639,7 +640,7 @@ export function SettingsPage() {
       <section className="card">
         <div className="card-head">
           <h2>通用安全词</h2>
-          <span className="muted">M2 手工编辑 JSON；已有覆盖值不会被覆盖</span>
+          <span className="muted">增删改与历史在「安全词」页；已有覆盖值不会被覆盖</span>
         </div>
         <p className="hint">
           路径：<code>{data?.safeWords.path ?? '…'}</code>
@@ -647,28 +648,6 @@ export function SettingsPage() {
           {formatTime(data?.safeWords.updatedAt ?? null)}
         </p>
         {data?.safeWords.error && <div className="banner banner-error">{data.safeWords.error}</div>}
-        {(data?.safeWords.replacements.length ?? 0) > 0 && (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>原文</th>
-                  <th>sfw</th>
-                  <th>sfc</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data?.safeWords.replacements.slice(0, 50).map((replacement) => (
-                  <tr key={replacement.from}>
-                    <td>{replacement.from}</td>
-                    <td>{replacement.to.sfw ?? '—'}</td>
-                    <td>{replacement.to.sfc ?? '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
         <div className="row gap">
           <input
             className="input grow"
@@ -679,10 +658,12 @@ export function SettingsPage() {
           <button type="button" className="btn" disabled={busy} onClick={() => void saveSafeWordsPath()}>
             保存路径
           </button>
+          <Link className="btn" to="/safe-words">
+            管理安全词
+          </Link>
         </div>
         <p className="hint">
-          结构：<code>{'{"schemaVersion":1,"updatedAt":"…","replacements":[{"from":"…","to":{"sfw":"…","sfc":"…"}}]}'}</code>
-          ；术语安全版排在安全词之前。
+          安全词只作用于 sfw / sfc 派生；按原文长度从长到短替换。术语安全版排在安全词之前。
         </p>
       </section>
 
