@@ -17,6 +17,7 @@ import {
   toCandidateDto,
   validationForEntry,
 } from './decisions';
+import { buildQueueTextFilter } from './filters';
 
 interface CandidateRow {
   run_id: string;
@@ -60,10 +61,11 @@ function buildFilterWhere(query: BulkAcceptParams['filter']): {
     params.push(...query.category);
   }
   if (query.q !== undefined && query.q.length > 0) {
-    const needle = `%${query.q.toLowerCase()}%`;
-    where.push(`(lower(e.key) LIKE ? ESCAPE '\\' OR lower(COALESCE(e.en_value,'')) LIKE ? ESCAPE '\\'
-      OR lower(COALESCE(e.zh_value,'')) LIKE ? ESCAPE '\\')`);
-    params.push(needle, needle, needle);
+    const textFilter = buildQueueTextFilter(query.q, query.qField);
+    if (textFilter) {
+      where.push(textFilter.sql);
+      params.push(...textFilter.params);
+    }
   }
   return { where: where.join(' AND '), params };
 }

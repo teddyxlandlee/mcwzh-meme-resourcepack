@@ -119,6 +119,111 @@ describe('只读评审队列', () => {
     expect(second.total).toBe(3);
   });
 
+  it('按字段筛选条目本身：key / 英文 / 官方中文 / 当前值 / 候选 / 裁决', () => {
+    const { ctx: context, glossary, registry } = setup();
+    const now = nowIso();
+
+    const byKey = getQueuePage(
+      context.db,
+      'r1',
+      query({ q: 'packed', qField: 'key' }),
+      glossary,
+      registry,
+    );
+    expect(byKey.total).toBe(2);
+
+    const byEn = getQueuePage(
+      context.db,
+      'r1',
+      query({ q: 'Packed', qField: 'en' }),
+      glossary,
+      registry,
+    );
+    expect(byEn.total).toBe(2);
+
+    const byZh = getQueuePage(
+      context.db,
+      'r1',
+      query({ q: '浮冰', qField: 'zh' }),
+      glossary,
+      registry,
+    );
+    expect(byZh.total).toBe(2);
+
+    // 范围收窄后，别的字段命中不算。
+    const wrongScope = getQueuePage(
+      context.db,
+      'r1',
+      query({ q: '浮冰', qField: 'en' }),
+      glossary,
+      registry,
+    );
+    expect(wrongScope.total).toBe(0);
+
+    context.db.run(
+      "UPDATE diff_entries SET main_value = '商 品 冰' WHERE run_id = 'r1' AND key = 'block.minecraft.chiseled_packed_ice'",
+    );
+    const byValue = getQueuePage(
+      context.db,
+      'r1',
+      query({ q: '商 品 冰', qField: 'value' }),
+      glossary,
+      registry,
+    );
+    expect(byValue.total).toBe(1);
+
+    context.db.run(
+      `INSERT INTO candidates (
+         run_id, key, verdict, value, evidence_json, confidence, risks_json,
+         model, prompt_version, cached, created_at
+       ) VALUES ('r1', 'block.minecraft.packed_ice_bricks', 'MODIFY', '浮冰砖候选值', '[]', 0.5, '[]',
+         'test-model', 'v1', 1, ?)`,
+      [now],
+    );
+    const byCandidate = getQueuePage(
+      context.db,
+      'r1',
+      query({ q: '候选值', qField: 'candidate' }),
+      glossary,
+      registry,
+    );
+    expect(byCandidate.total).toBe(1);
+    expect(byCandidate.items[0]?.key).toBe('block.minecraft.packed_ice_bricks');
+
+    context.db.run(
+      `INSERT INTO review_decisions (
+         run_id, key, verdict, final_value, note, actor, revision, created_at, updated_at
+       ) VALUES ('r1', 'block.minecraft.chiseled_packed_ice', 'modify', '雕纹商品冰', '我的裁决备注', 'tester', 1, ?, ?)`,
+      [now, now],
+    );
+    const byDecisionValue = getQueuePage(
+      context.db,
+      'r1',
+      query({ q: '雕纹商品冰', qField: 'decision' }),
+      glossary,
+      registry,
+    );
+    expect(byDecisionValue.total).toBe(1);
+    const byDecisionNote = getQueuePage(
+      context.db,
+      'r1',
+      query({ q: '我的裁决', qField: 'decision' }),
+      glossary,
+      registry,
+    );
+    expect(byDecisionNote.total).toBe(1);
+
+    // “全部字段”保持旧静态页语义：跨 key / 英 / 中 / 候选 / 裁决 / 值一起搜。
+    const allFields = getQueuePage(
+      context.db,
+      'r1',
+      query({ q: '候选值', qField: 'all' }),
+      glossary,
+      registry,
+    );
+    expect(allFields.total).toBe(1);
+  });
+
   it('主文件有不含术语译法的值时标 violation', () => {
     const { ctx: context, glossary, registry } = setup();
     const created = glossary.create(

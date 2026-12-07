@@ -22,7 +22,40 @@ import { StepBar } from '../components/StepBar';
 import { useApi } from '../hooks/useApi';
 import { useJobStream } from '../hooks/useJobStream';
 
-const PAGE_SIZE = 50;
+const PAGE_SIZES = [20, 50, 100] as const;
+type PageSize = (typeof PAGE_SIZES)[number];
+type TextField = 'all' | 'key' | 'en' | 'zh' | 'candidate' | 'decision' | 'value';
+
+const PAGE_SIZE_KEY = 'lang_update.review.pageSize';
+
+function initialPageSize(): PageSize {
+  try {
+    const saved = Number(window.localStorage.getItem(PAGE_SIZE_KEY));
+    if ((PAGE_SIZES as readonly number[]).includes(saved)) return saved as PageSize;
+  } catch {
+    // localStorage 不可用时退回默认值。
+  }
+  return 50;
+}
+
+function searchPlaceholder(field: TextField): string {
+  switch (field) {
+    case 'key':
+      return '条目名，如 packed_ice';
+    case 'en':
+      return '英文，如 Packed Ice';
+    case 'zh':
+      return '官方中文，如 浮冰';
+    case 'candidate':
+      return 'AI 候选值';
+    case 'decision':
+      return '我的裁决值 / 备注';
+    case 'value':
+      return '主文件 / sfw / sfc 值';
+    default:
+      return '条目名 / 英文 / 中文 / 候选 / 裁决 / 当前值';
+  }
+}
 
 function batchErrorText(error: { code: string; message: string }): string {
   if (error.code === 'LLM_OUTPUT_TRUNCATED') return `输出被截断：${error.message}`;
@@ -43,8 +76,10 @@ export function ReviewPage() {
   const [validation, setValidation] = useState('');
   const [candidate, setCandidate] = useState('');
   const [q, setQ] = useState('');
+  const [qField, setQField] = useState<TextField>('all');
   const [sort, setSort] = useState<'category' | 'key' | 'term' | 'decision'>('category');
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<PageSize>(initialPageSize);
   const [selected, setSelected] = useState<ReviewEntryDto | null>(null);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null);
 
@@ -63,18 +98,21 @@ export function ReviewPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [category, term, verdict, validation, candidate, q, sort]);
+  }, [category, term, verdict, validation, candidate, q, qField, sort]);
 
   const params = new URLSearchParams();
   params.set('page', String(page));
-  params.set('pageSize', String(PAGE_SIZE));
+  params.set('pageSize', String(pageSize));
   params.set('sort', sort);
   if (category) params.set('category', category);
   if (term) params.set('term', term);
   if (verdict) params.set('verdict', verdict);
   if (validation) params.set('validation', validation);
   if (candidate) params.set('candidate', candidate);
-  if (q.trim()) params.set('q', q.trim());
+  if (q.trim()) {
+    params.set('q', q.trim());
+    params.set('qField', qField);
+  }
 
   const entries = useApi<QueueResponse>(
     runId ? `/api/runs/${runId}/entries?${params.toString()}` : null,
@@ -174,7 +212,10 @@ export function ReviewPage() {
     try {
       const filter: Record<string, unknown> = { sort };
       if (category) filter.category = [category];
-      if (q.trim()) filter.q = q.trim();
+      if (q.trim()) {
+        filter.q = q.trim();
+        filter.qField = qField;
+      }
       const result = await apiPost<BulkAcceptResponse>(`/api/runs/${runId}/entries/bulk-accept`, {
         filter,
         maxCount: bulkMax,
@@ -215,7 +256,7 @@ export function ReviewPage() {
   };
 
   const total = entries.data?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const counts = entries.data?.counts;
   const batchSummary = batches.data?.summary;
   const visibleBatches = (batches.data?.items ?? []).filter((batch) => !batch.supersededBy);
@@ -455,6 +496,31 @@ export function ReviewPage() {
       <section className="card">
         <div className="filters">
           <label className="filter">
+            <span>搜索范围</span>
+            <select
+              className="input"
+              value={qField}
+              onChange={(event) => setQField(event.target.value as TextField)}
+            >
+              <option value="all">全部字段</option>
+              <option value="key">条目名</option>
+              <option value="en">英文</option>
+              <option value="zh">官方中文</option>
+              <option value="candidate">AI 候选</option>
+              <option value="decision">我的裁决</option>
+              <option value="value">当前值</option>
+            </select>
+          </label>
+          <label className="filter grow">
+            <span>关键词</span>
+            <input
+              className="input"
+              placeholder={searchPlaceholder(qField)}
+              value={q}
+              onChange={(event) => setQ(event.target.value)}
+            />
+          </label>
+          <label className="filter">
             <span>类别</span>
             <select className="input" value={category} onChange={(event) => setCategory(event.target.value)}>
               <option value="">全部</option>
@@ -518,16 +584,13 @@ export function ReviewPage() {
               <option value="decision">待办/error 优先</option>
             </select>
           </label>
-          <label className="filter grow">
-            <span>关键词</span>
-            <input
-              className="input"
-              placeholder="条目名 / 英文 / 官方中文 / 主文件值"
-              value={q}
-              onChange={(event) => setQ(event.target.value)}
-            />
-          </label>
         </div>
+
+        <p className="hint">
+          按 key 排序会把同一核心词的派生条目拆开（例如 blue_ice 在 ice 前、packed_ice 在 ice 后）。
+          把搜索范围切到“官方中文”或“英文”再搜一个词，就能把这一族收拢到同一页逐条对照；
+          不需要先判断谁是核心词。
+        </p>
 
         {counts && (
           <div className="count-row">
@@ -609,8 +672,32 @@ export function ReviewPage() {
             上一页
           </button>
           <span className="muted">
-            第 {page} / {totalPages} 页 · 共 {total} 条（每页 {PAGE_SIZE}）
+            第 {page} / {totalPages} 页 · 共 {total} 条
           </span>
+          <label className="pager-size">
+            <span className="muted">每页</span>
+            <select
+              className="input"
+              value={pageSize}
+              onChange={(event) => {
+                const next = Number(event.target.value) as PageSize;
+                setPageSize(next);
+                setPage(1);
+                try {
+                  window.localStorage.setItem(PAGE_SIZE_KEY, String(next));
+                } catch {
+                  // 存不下偏好也不影响本次浏览。
+                }
+              }}
+            >
+              {PAGE_SIZES.map((size) => (
+                <option key={size} value={size}>
+                  {size}
+                </option>
+              ))}
+            </select>
+            <span className="muted">条</span>
+          </label>
           <button
             type="button"
             className="btn btn-small"

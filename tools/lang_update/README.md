@@ -47,7 +47,7 @@ pnpm start          # 单进程 http://127.0.0.1:43779，同时提供 API 与 SP
 | `pnpm dev` | 同时启动 API（tsx watch）与 Vite |
 | `pnpm build` | 构建前端与服务端 |
 | `pnpm start` | 启动生产进程（默认 `127.0.0.1:43779`） |
-| `pnpm test` | Vitest（118 个用例） |
+| `pnpm test` | Vitest（119 个用例） |
 | `pnpm typecheck` | 服务端 + 前端严格 TypeScript 检查 |
 | `pnpm clean` | 删除 `dist/` 与 `data/` |
 
@@ -145,6 +145,7 @@ tools/lang_update/
 - **生成稳定性**：`finish_reason=length` / `incomplete=max_output_tokens` 明确报 `LLM_OUTPUT_TRUNCATED`，不再伪装成“不是合法 JSON”；截断不按坏 JSON 重试，超过输出预算会切批。
 - **推理默认关闭**：`llm.reasoningEffort` 默认 `off`，不按模型名判断；关闭时 Chat 发 `thinking.type=disabled`、Responses 发 `reasoning.effort=none`，用户可手动选 `low/high/max`。
 - **人工裁决**：逐条 `keep / modify / skip`、行内改值、备注、打回、`套用术语`、`存为术语`；每条裁决写 `decision_revisions`（before/after + 候选快照 + 旁证 + 经手人）。
+- **评审筛选**：关键词可限定在条目名 / 英文 / 官方中文 / AI 候选 / 我的裁决 / 当前值，或一次搜全部字段；按中文或英文搜一个核心词，能把被 key 字母序打散的派生词收拢到同一页。每页可选 20 / 50 / 100 条，偏好存在浏览器本地。
 - **批量接受 KEEP**：服务端逐条重算护栏（未裁决、候选 KEEP 或纯人工模式、非 error、覆盖层无值、非 `zh_without_en`），可整批撤回；重复执行幂等。
 - **确定性校验**：占位符、`§` 格式码、换行、空白、长度、术语逐层 + 空串；聚合 `error > warn > info > ok`，`error` 阻断写回。术语/阈值/安全词变化用 `inputs_hash` 让旧校验失效。
 - **写回**：预演只读并列出全部阻断/警告/统计/输入指纹；确认后备份 → 合并主文件（保序、新键插到同前缀之后、不删历史键）→ 重搭覆盖层（已有值一律保留）→ 原子写 → 立即复查（9 项检查）→ 可撤回。
@@ -173,7 +174,7 @@ tools/lang_update/
 | GET | `/runs`、`/runs/:id` | run 列表 / 详情 |
 | POST | `/runs/:id/fetch` | 抓取（缓存可复用）+ diff，异步 job |
 | POST | `/runs/:id/diff` | 只用本地缓存重算 diff |
-| GET | `/runs/:id/entries` | 评审队列（含候选/裁决/校验；可按裁决、校验、AI 结论筛选） |
+| GET | `/runs/:id/entries` | 评审队列（含候选/裁决/校验；可按裁决、校验、AI 结论、`q`+`qField` 字段关键词筛选） |
 | GET | `/runs/:id/entries/:key` | 单条详情 |
 | PATCH | `/runs/:id/entries/:key` | 单条裁决（乐观锁 `expectedRevision`） |
 | POST | `/runs/:id/entries/:key/rework` | 打回待办 |
@@ -216,12 +217,12 @@ tools/lang_update/
 ## 测试与验收
 
 ```bash
-pnpm test        # 118 个用例
+pnpm test        # 119 个用例
 pnpm typecheck
 pnpm build && pnpm start
 ```
 
-自动化测试覆盖（当前 118 项）：
+自动化测试覆盖（当前 119 项）：
 
 | 文件 | 覆盖 |
 |---|---|

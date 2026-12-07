@@ -14,12 +14,12 @@ import type { Database } from '../../db/database';
 import type { AppConfig } from '../../config';
 import { AppError } from '../../lib/http';
 import { parseJsonColumn } from '../../lib/json';
-import { escapeLike } from '../../lib/sql';
 import { nowIso } from '../../lib/time';
 import type { MatcherRegistry } from '../glossary/matcher';
 import type { GlossaryService } from '../glossary/service';
 import { evaluateTerms } from '../glossary/term-check';
 import { toCandidateDto, toDecisionDto } from './decisions';
+import { buildQueueTextFilter } from './filters';
 import { ensureRunValidations } from '../validation/recompute';
 
 interface DiffEntryRow {
@@ -283,15 +283,10 @@ export function getQueuePage(
     params.push(query.candidate);
   }
 
-  if (query.q !== undefined && query.q.length > 0) {
-    const needle = `%${escapeLike(query.q.toLowerCase())}%`;
-    where.push(`(
-      lower(e.key) LIKE ? ESCAPE '\\'
-      OR lower(COALESCE(e.en_value,'')) LIKE ? ESCAPE '\\'
-      OR lower(COALESCE(e.zh_value,'')) LIKE ? ESCAPE '\\'
-      OR lower(COALESCE(e.main_value,'')) LIKE ? ESCAPE '\\'
-    )`);
-    params.push(needle, needle, needle, needle);
+  const textFilter = buildQueueTextFilter(query.q, query.qField);
+  if (textFilter) {
+    where.push(textFilter.sql);
+    params.push(...textFilter.params);
   }
 
   const whereSql = where.join(' AND ');

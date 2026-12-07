@@ -53,6 +53,9 @@ export const queueQuerySchema = z.object({
   validation: z.enum(['error', 'warn', 'ok', 'pending', 'skipped']).optional(),
   candidate: z.enum(CANDIDATE_VERDICTS).optional(),
   q: z.string().trim().max(200).optional(),
+  qField: z
+    .enum(['all', 'key', 'en', 'zh', 'candidate', 'decision', 'value'])
+    .optional(),
   sort: z.enum(['category', 'key', 'term', 'decision']).default('category'),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),

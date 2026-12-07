@@ -630,6 +630,17 @@ code,
   flex-wrap: wrap;
 }
 
+.pager-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pager-size .input {
+  width: auto;
+  padding: 4px 8px;
+}
+
 .empty {
   padding: 26px;
   text-align: center;
