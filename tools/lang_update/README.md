@@ -47,7 +47,7 @@ pnpm start          # 单进程 http://127.0.0.1:43779，同时提供 API 与 SP
 | `pnpm dev` | 同时启动 API（tsx watch）与 Vite |
 | `pnpm build` | 构建前端与服务端 |
 | `pnpm start` | 启动生产进程（默认 `127.0.0.1:43779`） |
-| `pnpm test` | Vitest（120 个用例） |
+| `pnpm test` | Vitest（124 个用例） |
 | `pnpm typecheck` | 服务端 + 前端严格 TypeScript 检查 |
 | `pnpm clean` | 删除 `dist/` 与 `data/` |
 
@@ -132,7 +132,7 @@ tools/lang_update/
 └── dist/                git 忽略：构建产物
 ```
 
-- `data/workbench.sqlite` 是运行态主库（WAL 同目录）。迁移 `0001_init.sql` / `0002_m2_pipeline.sql` / `0003_llm_telemetry_cost.sql` / `0004_llm_thinking.sql` / `0005_m21_stability_pricing.sql` / `0006_candidate_evidence_snapshot.sql` 在事务内执行。
+- `data/workbench.sqlite` 是运行态主库（WAL 同目录）。迁移 `0001_init.sql` / `0002_m2_pipeline.sql` / `0003_llm_telemetry_cost.sql` / `0004_llm_thinking.sql` / `0005_m21_stability_pricing.sql` / `0006_candidate_evidence_snapshot.sql` / `0007_decision_overlay_overrides.sql` 在事务内执行。
 - `data/cache/versions/<id>/` 保留 `version.json`、`en_us.json`、`zh_cn.json`、`asset_index.json`，断网仍可重算差异。
 - `data/baselines/<id>/` 只保存显式归档的基线快照。
 - `data/backups/<writebackId>/` 保存每次写回前的三文件与 `manifest.json`（路径、sha1、大小）；撤回只允许最新一次写回，且文件 sha1 必须与写回输出一致。
@@ -145,6 +145,7 @@ tools/lang_update/
 - **生成稳定性**：`finish_reason=length` / `incomplete=max_output_tokens` 明确报 `LLM_OUTPUT_TRUNCATED`，不再伪装成“不是合法 JSON”；截断不按坏 JSON 重试，超过输出预算会切批。
 - **推理默认关闭**：`llm.reasoningEffort` 默认 `off`，不按模型名判断；关闭时 Chat 发 `thinking.type=disabled`、Responses 发 `reasoning.effort=none`，用户可手动选 `low/high/max`。
 - **人工裁决**：逐条 `keep / modify / skip`、行内改值、备注、打回、`套用术语`、`存为术语`（评审页内弹窗完成，不丢当前筛选/分页/抽屉；先落 draft，批准后参与匹配）；每条裁决写 `decision_revisions`（before/after + 候选快照 + 旁证 + 经手人）。
+- **单键覆盖层**：`keep` / `modify` 时可给该 key 显式填 sfw/sfc（留空 = 保留已发布值，否则按术语/安全词自动派生）；翻旧账修正仍压过裁决覆盖，两者不同时预演 `decision_overlay_conflict` 警告里点名并采用翻旧账值；skip 会清空覆盖值。
 - **旁证可查**：候选落库时同时保存生成时给模型的旁证快照（key、值、为什么选中、是否被引用），抽屉里点 key 看当前 main/sfw/sfc 值；“为什么是这几条”默认折叠，不抢正文。
 - **评审筛选**：关键词可限定在条目名 / 英文 / 官方中文 / AI 候选 / 我的裁决 / 当前值，或一次搜全部字段；按中文或英文搜一个核心词，能把被 key 字母序打散的派生词收拢到同一页。每页可选 20 / 50 / 100 条，偏好存在浏览器本地。
 - **查已发布**：评审页与抽屉里可直接搜当前已发布 main/sfw/sfc（宽弹窗，不丢评审状态），不用离开浏览器 grep；需要改值时再跳翻旧账页。
@@ -179,7 +180,7 @@ tools/lang_update/
 | GET | `/runs/:id/entries` | 评审队列（含候选/裁决/校验；可按裁决、校验、AI 结论、`q`+`qField` 字段关键词筛选） |
 | GET | `/runs/:id/entries/:key` | 单条详情 |
 | GET | `/runs/:id/published?keys=` | 按精确 key 批量查当前已发布 main/sfw/sfc 值（旁证展开） |
-| PATCH | `/runs/:id/entries/:key` | 单条裁决（乐观锁 `expectedRevision`） |
+| PATCH | `/runs/:id/entries/:key` | 单条裁决（乐观锁 `expectedRevision`；可选 `sfwValue` / `sfcValue` 单键覆盖层） |
 | POST | `/runs/:id/entries/:key/rework` | 打回待办 |
 | POST | `/runs/:id/entries/:key/apply-term` | 套用术语，返回建议值 |
 | GET | `/runs/:id/entries/:key/revisions` | 裁决修订史 |
@@ -220,12 +221,12 @@ tools/lang_update/
 ## 测试与验收
 
 ```bash
-pnpm test        # 120 个用例
+pnpm test        # 124 个用例
 pnpm typecheck
 pnpm build && pnpm start
 ```
 
-自动化测试覆盖（当前 120 项）：
+自动化测试覆盖（当前 124 项）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -235,15 +236,15 @@ pnpm build && pnpm start
 | `tests/queue.test.ts` | 惰性重算、筛选/分页、按键/英/中/候选/裁决/值选字段、violation、候选/裁决/校验读模型与三类计数 |
 | `tests/fetch.test.ts` | 假 HTTP + 小 zip：sha1/大小校验、只解压 `en_us`、asset index 取 `zh_cn`、缓存复用、失败阶段 |
 | `tests/validation.test.ts` | 占位符类型/数量/编号/顺序、`§` 序列、换行位置、首尾空格、NBSP、长度比、术语逐层、聚合、`inputs_hash` 失效 |
-| `tests/decision.test.ts` | keep 解析、modify 必填、skip、乐观锁、打回、套用术语（浮冰→商 品 冰）、修订史候选快照、批量护栏/幂等/撤回、纯人工模式 |
+| `tests/decision.test.ts` | keep 解析、modify 必填、skip、乐观锁、打回、套用术语（浮冰→商 品 冰）、单键 sfw/sfc 覆盖、修订史候选快照、批量护栏/幂等/撤回、纯人工模式 |
 | `tests/llm.test.ts` | 三档降级与能力缓存、401 不降级、429 重试、坏 JSON 重试、batchSize/输出预算、截断识别、reasoning 默认关闭、官方/非官方计价、调用日志落库、失败批计费、失败批重切、缓存兼容、并发上限、旁证过滤/依据、旁证快照、缓存不计费、预算跳过、Key 脱敏 |
 | `tests/pricing.test.ts` | 官方端点白名单、第三方/别名不自动计价、峰谷时间 |
 | `tests/format.test.ts` | token 千分位、金额“估算/消费未知” |
-| `tests/writeback.test.ts` | 保序/新键插入/不删历史键、已有覆盖值保留、术语→安全词派生、缺层变体跳过、阻断、备份、审计、幂等、PREVIEW_STALE、FILE_CHANGED、修正压过裁决 |
+| `tests/writeback.test.ts` | 保序/新键插入/不删历史键、已有覆盖值保留、裁决级 sfw/sfc 覆盖、覆盖冲突警告、术语→安全词派生、缺层变体跳过、阻断、备份、审计、幂等、PREVIEW_STALE、FILE_CHANGED、修正压过裁决 |
 | `tests/audit.test.ts` | 重复键扫描、非法 JSON、CRLF、键数减少、无关键被改、九项检查全通过 |
 | `tests/legacy.test.ts` | 三层搜索、修正旧值冲突、即时校验、丢弃/重建、写回 applied、撤回回 draft |
 | `tests/build.test.ts` | 前置检查、假 spawn、日志、产物扫描、mapping.json 恢复/删除、失败不冒充成功、审计门槛 |
-| `tests/api.test.ts` | Fastify inject：M1 全量 + M2 端点、错误码、队列读模型、批量/撤回、校验任务、预演/报告、翻旧账 CRUD、已发布值查询、影响面、设置、打包前置 |
+| `tests/api.test.ts` | Fastify inject：M1 全量 + M2 端点、错误码、队列读模型、批量/撤回、裁决覆盖层回读、校验任务、预演/报告、翻旧账 CRUD、已发布值查询、影响面、设置、打包前置 |
 
 测试全部用临时目录与假 HTTP / 假 spawn，不访问真实模型，也不写仓库语言文件（用 fixture 仓库副本）。
 

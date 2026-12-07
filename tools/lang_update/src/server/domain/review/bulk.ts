@@ -280,6 +280,8 @@ export function bulkUndo(deps: DecisionDeps, params: { runId: string; batchId: s
           JSON.stringify({
             verdict: 'keep',
             finalValue: row.final_value,
+            sfwValue: null,
+            sfcValue: null,
             note: row.note,
             actor: row.actor,
             revision: row.revision,

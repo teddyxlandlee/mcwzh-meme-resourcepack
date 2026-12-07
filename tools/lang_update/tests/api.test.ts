@@ -191,6 +191,37 @@ describe('HTTP API', () => {
     expect(empty.statusCode).toBe(400);
   });
 
+  it('裁决级 sfw/sfc 覆盖：接口保存并回读', async () => {
+    if (!app) throw new Error('app 未初始化');
+    const created = await createRun();
+    const runId = (created.json() as { run: { id: string } }).run.id;
+    await startFetch(runId);
+
+    const key = 'block.minecraft.packed_ice_bricks';
+    const saved = await app.inject({
+      method: 'PATCH',
+      url: `/api/runs/${runId}/entries/${encodeURIComponent(key)}`,
+      payload: {
+        verdict: 'modify',
+        value: '商 品 冰砖',
+        sfwValue: '商品 冰砖',
+        sfcValue: '商品 冰砖（安全）',
+      },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().decision.sfwValue).toBe('商品 冰砖');
+    expect(saved.json().decision.sfcValue).toBe('商品 冰砖（安全）');
+
+    const queue = await app.inject({
+      method: 'GET',
+      url: `/api/runs/${runId}/entries?pageSize=10&q=${encodeURIComponent('packed_ice_bricks')}`,
+    });
+    const item = (queue.json().items as Array<{ key: string; decision: { sfwValue: string } | null }>).find(
+      (entry) => entry.key === key,
+    );
+    expect(item?.decision?.sfwValue).toBe('商品 冰砖');
+  });
+
   it('抓取 job → diffed；队列可读且无裁决写入口', async () => {
     if (!app) throw new Error('app 未初始化');
     const created = await createRun();

@@ -42,6 +42,8 @@ interface DecisionEntryRow {
   key: string;
   verdict: 'keep' | 'modify';
   final_value: string | null;
+  sfw_value: string | null;
+  sfc_value: string | null;
   revision: number;
   actor: string;
   updated_at: string;
@@ -64,7 +66,14 @@ export interface WritebackPlan {
   newKeys: Record<Layer, string[]>;
   decisionsDigest: string;
   corrections: LegacyCorrectionDto[];
-  decisions: Array<{ key: string; verdict: 'keep' | 'modify'; finalValue: string | null; revision: number }>;
+  decisions: Array<{
+    key: string;
+    verdict: 'keep' | 'modify';
+    finalValue: string | null;
+    sfwValue: string | null;
+    sfcValue: string | null;
+    revision: number;
+  }>;
 }
 
 export interface PlanDeps {
@@ -104,7 +113,14 @@ function overlayTermsFor(
 }
 
 function decisionsDigest(
-  decisions: Array<{ key: string; verdict: string; finalValue: string | null; revision: number }>,
+  decisions: Array<{
+    key: string;
+    verdict: string;
+    finalValue: string | null;
+    sfwValue: string | null;
+    sfcValue: string | null;
+    revision: number;
+  }>,
 ): string {
   return sha256Tagged(
     JSON.stringify(
@@ -114,6 +130,8 @@ function decisionsDigest(
           key: decision.key,
           verdict: decision.verdict,
           finalValue: decision.finalValue,
+          sfwValue: decision.sfwValue,
+          sfcValue: decision.sfcValue,
           revision: decision.revision,
         })),
     ),
@@ -146,7 +164,8 @@ export function buildWritebackPlan(deps: PlanDeps, runId: string): WritebackPlan
   const safeWords = context.safeWords.replacements;
 
   const decisions = deps.db.all<DecisionEntryRow>(
-    `SELECT d.key, d.verdict, d.final_value, d.revision, d.actor, d.updated_at,
+    `SELECT d.key, d.verdict, d.final_value, d.sfw_value, d.sfc_value,
+            d.revision, d.actor, d.updated_at,
             e.en_value, e.zh_value, e.baseline_zh_value, e.term_hits_json
      FROM review_decisions d
      JOIN diff_entries e ON e.run_id = d.run_id AND e.key = d.key
@@ -167,6 +186,12 @@ export function buildWritebackPlan(deps: PlanDeps, runId: string): WritebackPlan
   };
   const overlayKeptKeys = new Set<string>();
   const mainChangingKeys = new Set<string>();
+  const overlayConflicts: Array<{
+    layer: 'sfw' | 'sfc';
+    key: string;
+    correction: string;
+    decision: string;
+  }> = [];
 
   const decisionsByKey = new Map(decisions.map((decision) => [decision.key, decision] as const));
   const decisionKeys = new Set(decisions.map((decision) => decision.key));
@@ -195,10 +220,38 @@ export function buildWritebackPlan(deps: PlanDeps, runId: string): WritebackPlan
       safeWords,
       corrections: {
         main: correctionMain?.afterValue,
-        sfw: correctionsByLayerKey.get(`sfw:${key}`)?.afterValue,
-        sfc: correctionsByLayerKey.get(`sfc:${key}`)?.afterValue,
+        // 翻旧账修正压过裁决级覆盖；裁决覆盖再压过“已有值 / 自动派生”。
+        sfw:
+          correctionsByLayerKey.get(`sfw:${key}`)?.afterValue ??
+          decision?.sfw_value ??
+          undefined,
+        sfc:
+          correctionsByLayerKey.get(`sfc:${key}`)?.afterValue ??
+          decision?.sfc_value ??
+          undefined,
       },
     });
+
+    const correctionSfw = correctionsByLayerKey.get(`sfw:${key}`)?.afterValue ?? null;
+    const correctionSfc = correctionsByLayerKey.get(`sfc:${key}`)?.afterValue ?? null;
+    const decisionSfw = decision?.sfw_value ?? null;
+    const decisionSfc = decision?.sfc_value ?? null;
+    if (correctionSfw !== null && decisionSfw !== null && correctionSfw !== decisionSfw) {
+      overlayConflicts.push({
+        layer: 'sfw',
+        key,
+        correction: correctionSfw,
+        decision: decisionSfw,
+      });
+    }
+    if (correctionSfc !== null && decisionSfc !== null && correctionSfc !== decisionSfc) {
+      overlayConflicts.push({
+        layer: 'sfc',
+        key,
+        correction: correctionSfc,
+        decision: decisionSfc,
+      });
+    }
 
     for (const layer of ['sfw', 'sfc'] as const) {
       const layerPlan = plan[layer];
@@ -343,6 +396,16 @@ export function buildWritebackPlan(deps: PlanDeps, runId: string): WritebackPlan
       details: { keys: [...overlayKeptKeys].slice(0, 50), count: overlayKeptKeys.size },
     });
   }
+  if (overlayConflicts.length > 0) {
+    warnings.push({
+      code: 'decision_overlay_conflict',
+      message: `${overlayConflicts.length} 处裁决覆盖值与翻旧账修正不同，写回采用翻旧账值`,
+      details: {
+        count: overlayConflicts.length,
+        conflicts: overlayConflicts.slice(0, 20),
+      },
+    });
+  }
 
   const snapshotRows = deps.db.all<{ layer: Layer; sha1: string }>(
     'SELECT layer, sha1 FROM run_layers WHERE run_id = ?',
@@ -391,6 +454,8 @@ export function buildWritebackPlan(deps: PlanDeps, runId: string): WritebackPlan
         key: decision.key,
         verdict: decision.verdict,
         finalValue: decision.final_value,
+        sfwValue: decision.sfw_value,
+        sfcValue: decision.sfc_value,
         revision: decision.revision,
       })),
     ),
@@ -414,6 +479,8 @@ export function buildWritebackPlan(deps: PlanDeps, runId: string): WritebackPlan
       key: decision.key,
       verdict: decision.verdict,
       finalValue: decision.final_value,
+      sfwValue: decision.sfw_value,
+      sfcValue: decision.sfc_value,
       revision: decision.revision,
     })),
   };

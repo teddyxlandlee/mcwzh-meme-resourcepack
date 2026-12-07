@@ -73,6 +73,8 @@ export function EntryDrawer({
   const [verdict, setVerdict] = useState<DecisionVerdict | null>(null);
   const [value, setValue] = useState('');
   const [valueTouched, setValueTouched] = useState(false);
+  const [sfwValue, setSfwValue] = useState('');
+  const [sfcValue, setSfcValue] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -87,6 +89,8 @@ export function EntryDrawer({
     setVerdict(item.decision?.verdict ?? null);
     setValue(item.decision?.finalValue ?? item.values.main ?? item.zh ?? item.en ?? '');
     setValueTouched(false);
+    setSfwValue(item.decision?.sfwValue ?? '');
+    setSfcValue(item.decision?.sfcValue ?? '');
     setNote(item.decision?.note ?? '');
     setError(null);
     setNotice(null);
@@ -145,6 +149,8 @@ export function EntryDrawer({
       await apiPatch(`/api/runs/${runId}/entries/${encodeURIComponent(item.key)}`, {
         verdict,
         value: verdict === 'modify' ? value : undefined,
+        sfwValue: verdict === 'skip' ? null : sfwValue.trim() || null,
+        sfcValue: verdict === 'skip' ? null : sfcValue.trim() || null,
         note: note.trim().length > 0 ? note.trim() : null,
         expectedRevision: item.decision?.revision,
       });
@@ -321,6 +327,34 @@ export function EntryDrawer({
               onChange={(event) => setNote(event.target.value)}
             />
           </label>
+          {verdict !== null && verdict !== 'skip' && (
+            <div className="overlay-fields">
+              <div className="muted small">
+                覆盖层覆盖（可选）：留空时保留已发布值；没有值则按术语 / 安全词自动派生。
+                翻旧账修正仍压过这里的显式值。
+              </div>
+              <div className="form-grid">
+                <label className="form-row">
+                  <span>sfw 覆盖</span>
+                  <input
+                    className="input"
+                    value={sfwValue}
+                    placeholder="留空 = 保留 / 自动派生"
+                    onChange={(event) => setSfwValue(event.target.value)}
+                  />
+                </label>
+                <label className="form-row">
+                  <span>sfc 覆盖</span>
+                  <input
+                    className="input"
+                    value={sfcValue}
+                    placeholder="留空 = 保留 / 自动派生"
+                    onChange={(event) => setSfcValue(event.target.value)}
+                  />
+                </label>
+              </div>
+            </div>
+          )}
           <div className="field-row">
             <span className="field-label">将写入主文件</span>
             <span className="field-value">

@@ -29,6 +29,8 @@ export async function registerDecisionRoutes(
       key: params.key,
       verdict: input.verdict,
       value: input.value,
+      sfwValue: input.sfwValue,
+      sfcValue: input.sfcValue,
       note: input.note ?? null,
       actor: getActorName(db),
       expectedRevision: input.expectedRevision,

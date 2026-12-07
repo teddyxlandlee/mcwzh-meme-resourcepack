@@ -77,10 +77,15 @@ export function recomputeEntryValidation(
   key: string,
   context?: ReturnType<typeof buildReviewContext>,
 ): EntryValidationDto | null {
-  const decision = deps.db.get<{ verdict: 'keep' | 'modify' | 'skip'; final_value: string | null }>(
-    'SELECT verdict, final_value FROM review_decisions WHERE run_id = ? AND key = ?',
-    [runId, key],
-  );
+  const decision = deps.db.get<{
+    verdict: 'keep' | 'modify' | 'skip';
+    final_value: string | null;
+    sfw_value: string | null;
+    sfc_value: string | null;
+  }>('SELECT verdict, final_value, sfw_value, sfc_value FROM review_decisions WHERE run_id = ? AND key = ?', [
+    runId,
+    key,
+  ]);
   if (!decision) {
     deps.db.run('DELETE FROM entry_validations WHERE run_id = ? AND key = ?', [runId, key]);
     return null;
@@ -92,7 +97,14 @@ export function recomputeEntryValidation(
   if (!entry) return null;
 
   const review = context ?? buildReviewContext(deps.db, deps.config, deps.glossary);
-  const { validation } = validationForEntry(deps, entry, decision.verdict, decision.final_value, review);
+  const { validation } = validationForEntry(
+    deps,
+    entry,
+    decision.verdict,
+    decision.final_value,
+    { sfw: decision.sfw_value, sfc: decision.sfc_value },
+    review,
+  );
   deps.db.run(
     `INSERT INTO entry_validations (run_id, key, value, status, issues_json, inputs_hash, checked_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)

@@ -55,6 +55,8 @@ interface CandidateJoinRow {
 interface DecisionJoinRow {
   decision_verdict: DecisionVerdict | null;
   decision_final_value: string | null;
+  decision_sfw_value: string | null;
+  decision_sfc_value: string | null;
   decision_note: string | null;
   decision_actor: string | null;
   decision_revision: number | null;
@@ -130,6 +132,8 @@ function toReviewEntry(row: JoinedRow): ReviewEntryDto {
       : {
           verdict: row.decision_verdict,
           finalValue: row.decision_final_value,
+          sfwValue: row.decision_sfw_value,
+          sfcValue: row.decision_sfc_value,
           note: row.decision_note,
           actor: row.decision_actor ?? '',
           revision: row.decision_revision ?? 1,
@@ -167,6 +171,8 @@ const JOIN_COLUMNS = `
   c.created_at AS candidate_created_at,
   d.verdict AS decision_verdict,
   d.final_value AS decision_final_value,
+  d.sfw_value AS decision_sfw_value,
+  d.sfc_value AS decision_sfc_value,
   d.note AS decision_note,
   d.actor AS decision_actor,
   d.revision AS decision_revision,

@@ -436,6 +436,9 @@ export interface CandidateDto {
 export interface DecisionDto {
   verdict: DecisionVerdict;
   finalValue: string | null;
+  /** 显式覆盖层；null = 保留已发布值，否则自动派生。 */
+  sfwValue: string | null;
+  sfcValue: string | null;
   note: string | null;
   actor: string;
   revision: number;

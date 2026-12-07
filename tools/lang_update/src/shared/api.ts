@@ -128,6 +128,9 @@ export const batchRetrySchema = z.object({
 export const decisionSchema = z.object({
   verdict: z.enum(DECISION_VERDICTS),
   value: z.string().max(4000).optional(),
+  /** 单键覆盖层；省略/null/空串 = 不显式覆盖。 */
+  sfwValue: z.string().max(4000).nullable().optional(),
+  sfcValue: z.string().max(4000).nullable().optional(),
   note: z.string().trim().max(2000).nullable().optional(),
   expectedRevision: z.number().int().positive().optional(),
 });

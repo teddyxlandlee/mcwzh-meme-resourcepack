@@ -40,6 +40,8 @@ interface DecisionRow {
   key: string;
   verdict: DecisionVerdict;
   final_value: string | null;
+  sfw_value: string | null;
+  sfc_value: string | null;
   note: string | null;
   actor: string;
   batch_id: string | null;
@@ -89,6 +91,8 @@ export function toDecisionDto(row: DecisionRow): DecisionDto {
   return {
     verdict: row.verdict,
     finalValue: row.final_value,
+    sfwValue: row.sfw_value,
+    sfcValue: row.sfc_value,
     note: row.note,
     actor: row.actor,
     revision: row.revision,
@@ -159,6 +163,7 @@ export function validationForEntry(
   row: DiffEntryFullRow,
   verdict: DecisionVerdict,
   finalValue: string | null,
+  overlays?: { sfw: string | null; sfc: string | null },
   context?: ReviewContext,
 ): EntryValidationResult {
   const review = context ?? buildReviewContext(deps.db, deps.config, deps.glossary);
@@ -183,6 +188,10 @@ export function validationForEntry(
     existing: { sfw: row.sfw_value, sfc: row.sfc_value },
     terms: termContext.overlayTerms,
     safeWords: review.safeWords.replacements,
+    corrections: {
+      sfw: overlays?.sfw ?? undefined,
+      sfc: overlays?.sfc ?? undefined,
+    },
   });
 
   const values: Record<'main' | 'sfw' | 'sfc', string | null> = {
@@ -212,9 +221,17 @@ export interface DecideParams {
   key: string;
   verdict: DecisionVerdict;
   value?: string | null;
+  /** 单键覆盖层；null/空串 = 不显式覆盖（保留已发布值或自动派生）。 */
+  sfwValue?: string | null;
+  sfcValue?: string | null;
   note?: string | null;
   actor: string;
   expectedRevision?: number;
+}
+
+function normalizeOverlay(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? '';
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 export function decide(deps: DecisionDeps, params: DecideParams): DecisionDto {
@@ -250,28 +267,59 @@ export function decide(deps: DecisionDeps, params: DecideParams): DecisionDto {
     finalValue = null;
   }
 
+  const sfwValue = params.verdict === 'skip' ? null : normalizeOverlay(params.sfwValue);
+  const sfcValue = params.verdict === 'skip' ? null : normalizeOverlay(params.sfcValue);
+
   const now = nowIso();
   const revision = (existing?.revision ?? 0) + 1;
   const candidate = getCandidateRow(db, params.runId, params.key);
   const candidateDto = candidate ? toCandidateDto(candidate) : null;
-  const { validation } = validationForEntry(deps, row, params.verdict, finalValue);
+  const { validation } = validationForEntry(deps, row, params.verdict, finalValue, {
+    sfw: sfwValue,
+    sfc: sfcValue,
+  });
   const note = params.note ?? null;
 
   db.transaction(() => {
     if (existing) {
       db.run(
         `UPDATE review_decisions SET
-           verdict = ?, final_value = ?, note = ?, actor = ?, batch_id = NULL,
+           verdict = ?, final_value = ?, sfw_value = ?, sfc_value = ?,
+           note = ?, actor = ?, batch_id = NULL,
            revision = ?, updated_at = ?
          WHERE run_id = ? AND key = ?`,
-        [params.verdict, finalValue, note, params.actor, revision, now, params.runId, params.key],
+        [
+          params.verdict,
+          finalValue,
+          sfwValue,
+          sfcValue,
+          note,
+          params.actor,
+          revision,
+          now,
+          params.runId,
+          params.key,
+        ],
       );
     } else {
       db.run(
         `INSERT INTO review_decisions (
-           run_id, key, verdict, final_value, note, actor, batch_id, revision, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
-        [params.runId, params.key, params.verdict, finalValue, note, params.actor, revision, now, now],
+           run_id, key, verdict, final_value, sfw_value, sfc_value,
+           note, actor, batch_id, revision, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+        [
+          params.runId,
+          params.key,
+          params.verdict,
+          finalValue,
+          sfwValue,
+          sfcValue,
+          note,
+          params.actor,
+          revision,
+          now,
+          now,
+        ],
       );
     }
 
@@ -288,6 +336,8 @@ export function decide(deps: DecisionDeps, params: DecideParams): DecisionDto {
         JSON.stringify({
           verdict: params.verdict,
           finalValue,
+          sfwValue,
+          sfcValue,
           note,
           actor: params.actor,
           revision,
@@ -336,6 +386,8 @@ export function decide(deps: DecisionDeps, params: DecideParams): DecisionDto {
     key: params.key,
     verdict: params.verdict,
     finalValue,
+    sfwValue,
+    sfcValue,
     note,
     revision,
   });
@@ -343,6 +395,8 @@ export function decide(deps: DecisionDeps, params: DecideParams): DecisionDto {
   return {
     verdict: params.verdict,
     finalValue,
+    sfwValue,
+    sfcValue,
     note,
     actor: params.actor,
     revision,
@@ -464,6 +518,11 @@ export function applyAllTerms(value: string, layer: 'main' | 'sfw' | 'sfc', term
   return applyTermVariants(value, layer, terms);
 }
 
+function normalizeDecisionSnapshot(decision: DecisionDto | null): DecisionDto | null {
+  if (!decision) return null;
+  return { ...decision, sfwValue: decision.sfwValue ?? null, sfcValue: decision.sfcValue ?? null };
+}
+
 function normalizeCandidateSnapshot(candidate: CandidateDto | null): CandidateDto | null {
   if (!candidate) return null;
   return { ...candidate, evidenceRefs: candidate.evidenceRefs ?? [] };
@@ -484,8 +543,8 @@ export function listDecisionRevisions(
     key: row.key,
     revision: row.revision,
     action: row.action,
-    before: parseJsonColumn<DecisionDto | null>(row.before_json, null),
-    after: parseJsonColumn<DecisionDto | null>(row.after_json, null),
+    before: normalizeDecisionSnapshot(parseJsonColumn<DecisionDto | null>(row.before_json, null)),
+    after: normalizeDecisionSnapshot(parseJsonColumn<DecisionDto | null>(row.after_json, null)),
     candidate: normalizeCandidateSnapshot(parseJsonColumn<CandidateDto | null>(row.candidate_json, null)),
     evidenceKeys: parseJsonColumn<string[]>(row.evidence_json, []),
     actor: row.actor,

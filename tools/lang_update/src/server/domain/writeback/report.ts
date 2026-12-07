@@ -271,6 +271,8 @@ export class ReportService {
       .all<{
         verdict: DecisionDto['verdict'];
         final_value: string | null;
+        sfw_value: string | null;
+        sfc_value: string | null;
         note: string | null;
         actor: string;
         revision: number;
@@ -280,6 +282,8 @@ export class ReportService {
       .map((row) => ({
         verdict: row.verdict,
         finalValue: row.final_value,
+        sfwValue: row.sfw_value,
+        sfcValue: row.sfc_value,
         note: row.note,
         actor: row.actor,
         revision: row.revision,

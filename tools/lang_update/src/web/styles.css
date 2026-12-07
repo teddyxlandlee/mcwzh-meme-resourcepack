@@ -1304,3 +1304,11 @@ code,
   max-height: 52vh;
   overflow-y: auto;
 }
+
+.overlay-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}

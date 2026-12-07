@@ -152,6 +152,107 @@ function termHit(glossaryId: string, en: string, zhMeme: string): Record<string,
 }
 
 describe('写回预演与合并', () => {
+  it('裁决级 sfw/sfc 覆盖：新键直接写覆盖层，留空保留已有值', async () => {
+    const context = createTestContext();
+    contexts.push(context);
+    const services = makeServices(context);
+    const runId = seedRun(context, {
+      main: { 'block.minecraft.ice': '冰' },
+      sfw: { 'subtitles.entity.ice.break': '旧安全值' },
+      entries: [
+        {
+          key: 'subtitles.entity.zombie.converted_to_frostbite',
+          category: 'new',
+          en: 'Zombie converts to Frostbite',
+          zh: '僵尸：转化为冻尸',
+        },
+        {
+          key: 'subtitles.entity.ice.break',
+          category: 'new',
+          en: 'Ice breaks',
+          zh: '冰：碎裂',
+          sfw: '旧安全值',
+        },
+      ],
+    });
+    const deps = depsOf(context, services);
+    decide(deps, {
+      runId,
+      key: 'subtitles.entity.zombie.converted_to_frostbite',
+      verdict: 'modify',
+      value: '姜丝：你跑不过我你信吗',
+      sfwValue: '姜丝：转变为冻尸',
+      sfcValue: '姜丝：安全版',
+      actor: 'tester',
+    });
+    decide(deps, {
+      runId,
+      key: 'subtitles.entity.ice.break',
+      verdict: 'keep',
+      actor: 'tester',
+    });
+
+    const plan = buildWritebackPlan(
+      { db: context.db, config: context.config, glossary: services.glossary, registry: services.matchers },
+      runId,
+    );
+    expect(plan.merged.sfw['subtitles.entity.zombie.converted_to_frostbite']).toBe(
+      '姜丝：转变为冻尸',
+    );
+    expect(plan.merged.sfc['subtitles.entity.zombie.converted_to_frostbite']).toBe(
+      '姜丝：安全版',
+    );
+    // 留空 = 保留已发布覆盖值，不覆盖成派生值。
+    expect(plan.merged.sfw['subtitles.entity.ice.break']).toBe('旧安全值');
+  });
+
+  it('裁决覆盖与翻旧账修正冲突：warning 里点名，写回采用翻旧账值', async () => {
+    const context = createTestContext();
+    contexts.push(context);
+    const services = makeServices(context);
+    const runId = seedRun(context, {
+      main: { 'block.minecraft.ice': '冰' },
+      sfw: { 'block.minecraft.ice': '已发布安全值' },
+      entries: [
+        {
+          key: 'block.minecraft.ice',
+          category: 'new',
+          en: 'Ice',
+          zh: '冰',
+          sfw: '已发布安全值',
+        },
+      ],
+    });
+    const deps = depsOf(context, services);
+    decide(deps, {
+      runId,
+      key: 'block.minecraft.ice',
+      verdict: 'keep',
+      sfwValue: '裁决安全值',
+      actor: 'tester',
+    });
+    upsertCorrection(
+      { db: context.db, config: context.config, glossary: services.glossary, registry: services.matchers },
+      {
+        runId,
+        layer: 'sfw',
+        key: 'block.minecraft.ice',
+        afterValue: '翻旧账安全值',
+        note: null,
+        actor: 'tester',
+      },
+    );
+
+    const plan = buildWritebackPlan(
+      { db: context.db, config: context.config, glossary: services.glossary, registry: services.matchers },
+      runId,
+    );
+    expect(plan.merged.sfw['block.minecraft.ice']).toBe('翻旧账安全值');
+    expect(plan.warnings.some((warning) => warning.code === 'decision_overlay_conflict')).toBe(
+      true,
+    );
+  });
+
   it('主文件保序、新键插到同前缀之后、不删除历史键', async () => {
     const context = createTestContext();
     contexts.push(context);

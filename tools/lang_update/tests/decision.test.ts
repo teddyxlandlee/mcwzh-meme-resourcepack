@@ -104,6 +104,48 @@ describe('人工裁决', () => {
     expect(validation?.value).toBeNull();
   });
 
+  it('单键覆盖层：sfw/sfc 随裁决保存、去空白，skip 清空', async () => {
+    const { deps, runId } = await setup();
+    const decided = decide(deps, {
+      runId,
+      key: 'block.minecraft.chiseled_packed_ice',
+      verdict: 'modify',
+      value: '姜丝：你跑不过我你信吗',
+      sfwValue: '  姜丝：转变为冻尸  ',
+      sfcValue: '姜丝：安全版',
+      actor: 'tester',
+    });
+    expect(decided.finalValue).toBe('姜丝：你跑不过我你信吗');
+    expect(decided.sfwValue).toBe('姜丝：转变为冻尸');
+    expect(decided.sfcValue).toBe('姜丝：安全版');
+
+    const stored = deps.db.get<{ sfw_value: string | null; sfc_value: string | null }>(
+      'SELECT sfw_value, sfc_value FROM review_decisions WHERE run_id = ? AND key = ?',
+      [runId, 'block.minecraft.chiseled_packed_ice'],
+    );
+    expect(stored?.sfw_value).toBe('姜丝：转变为冻尸');
+    expect(stored?.sfc_value).toBe('姜丝：安全版');
+
+    const revisions = listDecisionRevisions(deps.db, runId, 'block.minecraft.chiseled_packed_ice', 10);
+    expect(revisions[0]?.after?.sfwValue).toBe('姜丝：转变为冻尸');
+    expect(revisions[0]?.after?.sfcValue).toBe('姜丝：安全版');
+
+    const skip = decide(deps, {
+      runId,
+      key: 'block.minecraft.chiseled_packed_ice',
+      verdict: 'skip',
+      actor: 'tester',
+    });
+    expect(skip.sfwValue).toBeNull();
+    expect(skip.sfcValue).toBeNull();
+    const cleared = deps.db.get<{ sfw_value: string | null; sfc_value: string | null }>(
+      'SELECT sfw_value, sfc_value FROM review_decisions WHERE run_id = ? AND key = ?',
+      [runId, 'block.minecraft.chiseled_packed_ice'],
+    );
+    expect(cleared?.sfw_value).toBeNull();
+    expect(cleared?.sfc_value).toBeNull();
+  });
+
   it('更新裁决要求 expectedRevision 匹配；打回删除裁决与校验并留修订史', async () => {
     const { deps, runId } = await setup();
     decide(deps, { runId, key: 'block.minecraft.chiseled_packed_ice', verdict: 'keep', actor: 'tester' });

@@ -719,14 +719,23 @@ POST {baseUrl}/chat/completions
 **单条** `PATCH /api/runs/:id/entries/:key`：
 
 ```json
-{ "verdict": "modify", "value": "商 品 冰砖", "note": "术语统一", "expectedRevision": 2 }
+{
+  "verdict": "modify",
+  "value": "姜丝：你跑不过我你信吗",
+  "sfwValue": "姜丝：转变为冻尸",
+  "sfcValue": "姜丝：安全版",
+  "note": "术语统一",
+  "expectedRevision": 2
+}
 ```
 
 - `expectedRevision` 可选：无行时忽略，有行时必须匹配，否则 `409 REVISION_CONFLICT`。
 - `keep` 不传 value；服务端解析 `zh ?? en` 存入 `final_value`。
 - `modify` 必须带非空 value。
-- `skip` 清空 `final_value`。
-- 写入裁决后立即对该条做校验（含派生覆盖层），同一事务写 `entry_validations`。
+- `skip` 清空 `final_value`，并清空单键覆盖层。
+- `sfwValue` / `sfcValue` 可选：只对 `keep` / `modify` 生效；`null` 或空串 = 不显式覆盖（写回时保留已发布值，否则按术语/安全词派生），非空 = 本轮显式覆盖。去首尾空白后落库。
+- 写回优先级：翻旧账修正 > 裁决级覆盖 > 已发布已有值 > 术语变体 > 通用安全词 > 回退主文件。两者不同时，预演产生 `decision_overlay_conflict` warning 并采用翻旧账值。
+- 写入裁决后立即对该条做校验（含单键覆盖与派生覆盖层），同一事务写 `entry_validations`。
 - 同一事务写 `decision_revisions`（`action=decided`）：before/after 裁决、候选快照（结论/值/旁证/自评分/风险/模型）、引用的旁证键、actor、note。
 - 写审计 `review.decided`。
 
