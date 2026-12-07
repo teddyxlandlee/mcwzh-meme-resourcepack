@@ -20,6 +20,8 @@ interface GlossaryFormProps {
   /** “存为术语”预填；只在新建时使用。 */
   prefill?: Partial<GlossaryFormValues> | null;
   busy: boolean;
+  /** 保存失败时在弹窗内提示，避免错误被弹窗挡住。 */
+  error?: string | null;
   onCancel: () => void;
   onSubmit: (values: GlossaryFormValues) => void;
 }
@@ -54,7 +56,15 @@ export function toCreateInput(values: GlossaryFormValues): GlossaryCreateInput {
   };
 }
 
-export function GlossaryForm({ open, initial, prefill, busy, onCancel, onSubmit }: GlossaryFormProps) {
+export function GlossaryForm({
+  open,
+  initial,
+  prefill,
+  busy,
+  error,
+  onCancel,
+  onSubmit,
+}: GlossaryFormProps) {
   const [values, setValues] = useState<GlossaryFormValues>(EMPTY);
 
   useEffect(() => {
@@ -175,6 +185,7 @@ export function GlossaryForm({ open, initial, prefill, busy, onCancel, onSubmit 
             </p>
           )}
         </div>
+        {error && <div className="banner banner-error">{error}</div>}
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onCancel} disabled={busy}>
             取消

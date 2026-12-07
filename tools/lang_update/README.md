@@ -144,7 +144,7 @@ tools/lang_update/
 - **AI 提案**：按 `key` 顶层前缀分组，先按 `llm.batchSize` 切批，再按 `400 tokens/条` 的输出预算和 prompt 大小切；旁证检索只把“可引用的键”交给模型；服务端强制归一化（多余 key 丢弃、缺失补 `REVIEW`、MODIFY 无值/无旁证降级 `REVIEW`）。缓存命中不计费并标“旧结果”；预算到上限后剩余批次标 `skipped_budget`。
 - **生成稳定性**：`finish_reason=length` / `incomplete=max_output_tokens` 明确报 `LLM_OUTPUT_TRUNCATED`，不再伪装成“不是合法 JSON”；截断不按坏 JSON 重试，超过输出预算会切批。
 - **推理默认关闭**：`llm.reasoningEffort` 默认 `off`，不按模型名判断；关闭时 Chat 发 `thinking.type=disabled`、Responses 发 `reasoning.effort=none`，用户可手动选 `low/high/max`。
-- **人工裁决**：逐条 `keep / modify / skip`、行内改值、备注、打回、`套用术语`、`存为术语`；每条裁决写 `decision_revisions`（before/after + 候选快照 + 旁证 + 经手人）。
+- **人工裁决**：逐条 `keep / modify / skip`、行内改值、备注、打回、`套用术语`、`存为术语`（评审页内弹窗完成，不丢当前筛选/分页/抽屉；先落 draft，批准后参与匹配）；每条裁决写 `decision_revisions`（before/after + 候选快照 + 旁证 + 经手人）。
 - **评审筛选**：关键词可限定在条目名 / 英文 / 官方中文 / AI 候选 / 我的裁决 / 当前值，或一次搜全部字段；按中文或英文搜一个核心词，能把被 key 字母序打散的派生词收拢到同一页。每页可选 20 / 50 / 100 条，偏好存在浏览器本地。
 - **批量接受 KEEP**：服务端逐条重算护栏（未裁决、候选 KEEP 或纯人工模式、非 error、覆盖层无值、非 `zh_without_en`），可整批撤回；重复执行幂等。
 - **确定性校验**：占位符、`§` 格式码、换行、空白、长度、术语逐层 + 空串；聚合 `error > warn > info > ok`，`error` 阻断写回。术语/阈值/安全词变化用 `inputs_hash` 让旧校验失效。

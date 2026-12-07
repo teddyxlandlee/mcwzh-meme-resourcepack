@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import type {
   ApplyTermResponse,
   DecisionRevisionDto,
@@ -44,13 +43,19 @@ const REVISION_ACTION: Record<string, string> = {
 export function EntryDrawer({
   item,
   runId,
+  termSaved,
   onClose,
   onChanged,
+  onSaveAsTerm,
 }: {
   item: ReviewEntryDto | null;
   runId: string;
+  /** 刚在评审页内保存的术语草案名；用于就地反馈，不跳转。 */
+  termSaved?: string | null;
   onClose: () => void;
   onChanged: () => void;
+  /** 在评审页内打开“新建术语”弹窗，不离开当前筛选与分页。 */
+  onSaveAsTerm: (item: ReviewEntryDto, value: string | null) => void;
 }) {
   const [verdict, setVerdict] = useState<DecisionVerdict | null>(null);
   const [value, setValue] = useState('');
@@ -165,13 +170,6 @@ export function EntryDrawer({
     }
   };
 
-  const termQuery = new URLSearchParams({
-    prefill: '1',
-    en: item.en ?? '',
-    zhCn: item.zh ?? '',
-    zhMeme: previewValue ?? item.values.main ?? '',
-  });
-
   return (
     <div className="drawer-backdrop" onClick={onClose}>
       <aside className="drawer" onClick={(event) => event.stopPropagation()}>
@@ -190,6 +188,11 @@ export function EntryDrawer({
 
         {error && <div className="banner banner-error">{error}</div>}
         {notice && <div className="banner banner-ok">{notice}</div>}
+        {termSaved && (
+          <div className="banner banner-ok">
+            已存为术语草案「{termSaved}」；到术语页批准后才参与匹配。
+          </div>
+        )}
 
         <section className="drawer-section">
           <h3>AI 建议</h3>
@@ -263,9 +266,14 @@ export function EntryDrawer({
             <button type="button" className="btn" disabled={busy || !item.decision} onClick={() => void rework()}>
               打回待办
             </button>
-            <Link className="btn" to={`/glossary?${termQuery.toString()}`}>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => onSaveAsTerm(item, previewValue)}
+            >
               存为术语
-            </Link>
+            </button>
             <button type="button" className="btn" disabled={busy} onClick={() => void loadRevisions()}>
               裁决修订史
             </button>

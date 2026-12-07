@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import type {
   GlossaryDeleteResponse,
   GlossaryEntryDto,
@@ -32,7 +31,6 @@ function formatTime(iso: string | null): string {
 }
 
 export function GlossaryPage() {
-  const [searchParams, setSearchParams] = useSearchParams();
   const [status, setStatus] = useState('active');
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
@@ -49,26 +47,11 @@ export function GlossaryPage() {
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<GlossaryEntryDto | null>(null);
-  const [prefill, setPrefill] = useState<Partial<GlossaryFormValues> | null>(null);
   const [impactFor, setImpactFor] = useState<GlossaryEntryDto | null>(null);
   const impact = useApi<GlossaryImpactDto>(
     impactFor ? `/api/glossary/${impactFor.id}/impact` : null,
   );
 
-  // 从评审页“存为术语”跳转：预填英文 / 官方中文 / 最终值。
-  useEffect(() => {
-    if (searchParams.get('prefill') !== '1') return;
-    setPrefill({
-      en: searchParams.get('en') ?? '',
-      zhCn: searchParams.get('zhCn') ?? '',
-      zhMeme: searchParams.get('zhMeme') ?? '',
-    });
-    setEditing(null);
-    setFormOpen(true);
-    const next = new URLSearchParams(searchParams);
-    for (const key of ['prefill', 'en', 'zhCn', 'zhMeme']) next.delete(key);
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -191,7 +174,6 @@ export function GlossaryPage() {
             className="btn btn-primary"
             onClick={() => {
               setEditing(null);
-              setPrefill(null);
               setFormOpen(true);
             }}
           >

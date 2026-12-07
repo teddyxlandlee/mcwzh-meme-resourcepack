@@ -15,6 +15,7 @@ import { ApiRequestError, apiGet, apiPost, errorText } from '../api/client';
 import { AttemptDrawer } from '../components/AttemptDrawer';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EntryDrawer } from '../components/EntryDrawer';
+import { GlossaryForm, toCreateInput, type GlossaryFormValues } from '../components/GlossaryForm';
 import { ProgressBar } from '../components/ProgressBar';
 import { QueueTable } from '../components/QueueTable';
 import { StatusBadge } from '../components/StatusBadge';
@@ -95,6 +96,11 @@ export function ReviewPage() {
   const [bulkBusy, setBulkBusy] = useState(false);
   const [batchRetryBusy, setBatchRetryBusy] = useState<string | null>(null);
   const [attemptBatch, setAttemptBatch] = useState<{ id: string; key: string } | null>(null);
+  const [termOpen, setTermOpen] = useState(false);
+  const [termPrefill, setTermPrefill] = useState<Partial<GlossaryFormValues> | null>(null);
+  const [termBusy, setTermBusy] = useState(false);
+  const [termError, setTermError] = useState<string | null>(null);
+  const [termSaved, setTermSaved] = useState<string | null>(null);
 
   useEffect(() => {
     setPage(1);
@@ -203,6 +209,33 @@ export function ReviewPage() {
       setNotice({ tone: 'error', text: errorText(error) });
     } finally {
       setBatchRetryBusy(null);
+    }
+  };
+
+  const openTermForm = (entry: ReviewEntryDto, value: string | null): void => {
+    setTermPrefill({
+      en: entry.en ?? '',
+      zhCn: entry.zh ?? '',
+      zhMeme: value ?? entry.values.main ?? '',
+    });
+    setTermError(null);
+    setTermSaved(null);
+    setTermOpen(true);
+  };
+
+  const saveTerm = async (values: GlossaryFormValues): Promise<void> => {
+    setTermBusy(true);
+    setTermError(null);
+    try {
+      const input = toCreateInput(values);
+      await apiPost('/api/glossary', input);
+      setTermOpen(false);
+      setTermPrefill(null);
+      setTermSaved(input.en);
+    } catch (error) {
+      setTermError(errorText(error));
+    } finally {
+      setTermBusy(false);
     }
   };
 
@@ -650,6 +683,7 @@ export function ReviewPage() {
             items={entries.data.items}
             onSelect={(item) => {
               setSelected(item);
+              setTermSaved(null);
             }}
           />
         )}
@@ -712,7 +746,12 @@ export function ReviewPage() {
       <EntryDrawer
         item={selected}
         runId={runId}
-        onClose={() => setSelected(null)}
+        termSaved={termSaved}
+        onClose={() => {
+          setSelected(null);
+          setTermSaved(null);
+        }}
+        onSaveAsTerm={openTermForm}
         onChanged={() => {
           reload();
           void apiGet<QueueResponse>(`/api/runs/${runId}/entries?${params.toString()}`)
@@ -778,6 +817,21 @@ export function ReviewPage() {
           我明确点名这一批（服务端仍会逐条重算护栏）
         </label>
       </ConfirmDialog>
+
+      <GlossaryForm
+        open={termOpen}
+        initial={null}
+        prefill={termPrefill}
+        busy={termBusy}
+        error={termError}
+        onCancel={() => {
+          if (termBusy) return;
+          setTermOpen(false);
+          setTermPrefill(null);
+          setTermError(null);
+        }}
+        onSubmit={(values) => void saveTerm(values)}
+      />
     </div>
   );
 }
