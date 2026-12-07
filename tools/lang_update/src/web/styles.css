@@ -748,6 +748,12 @@ code,
   overflow-wrap: anywhere;
 }
 
+.field-action {
+  display: inline-flex;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
 .hit-card {
   border: 1px solid var(--border);
   border-radius: 9px;

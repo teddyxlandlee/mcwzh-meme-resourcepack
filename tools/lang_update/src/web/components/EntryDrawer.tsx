@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type {
   ApplyTermResponse,
   DecisionRevisionDto,
@@ -11,7 +11,15 @@ import { FLAG_LABELS, StatusBadge } from './StatusBadge';
 import { ValidationList } from './ValidationList';
 import { VerdictButtons } from './VerdictButtons';
 
-function Field({ label, value }: { label: string; value: string | null }) {
+function Field({
+  label,
+  value,
+  action,
+}: {
+  label: string;
+  value: string | null;
+  action?: ReactNode;
+}) {
   return (
     <div className="field-row">
       <span className="field-label">{label}</span>
@@ -23,6 +31,7 @@ function Field({ label, value }: { label: string; value: string | null }) {
         ) : (
           value
         )}
+        {action && <span className="field-action">{action}</span>}
       </span>
     </div>
   );
@@ -63,6 +72,7 @@ export function EntryDrawer({
 }) {
   const [verdict, setVerdict] = useState<DecisionVerdict | null>(null);
   const [value, setValue] = useState('');
+  const [valueTouched, setValueTouched] = useState(false);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +86,7 @@ export function EntryDrawer({
     if (!item) return;
     setVerdict(item.decision?.verdict ?? null);
     setValue(item.decision?.finalValue ?? item.values.main ?? item.zh ?? item.en ?? '');
+    setValueTouched(false);
     setNote(item.decision?.note ?? '');
     setError(null);
     setNotice(null);
@@ -84,6 +95,30 @@ export function EntryDrawer({
   }, [item?.key, item?.decision?.revision, item?.decision?.verdict]);
 
   if (!item) return null;
+
+  const aiValue =
+    item.candidate?.value !== null &&
+    item.candidate?.value !== undefined &&
+    item.candidate.value.trim().length > 0
+      ? item.candidate.value
+      : null;
+
+  const adoptAiSuggestion = (): void => {
+    if (aiValue === null) return;
+    setVerdict('modify');
+    setValue(aiValue);
+    setValueTouched(true);
+    setError(null);
+    setNotice('已填入 AI 建议；可继续修改，保存裁决后生效。');
+  };
+
+  const changeVerdict = (next: DecisionVerdict): void => {
+    if (next === 'modify' && item.decision === null && !valueTouched && aiValue !== null) {
+      setValue(aiValue);
+      setNotice('已填入 AI 建议；可直接保存，或继续修改。');
+    }
+    setVerdict(next);
+  };
 
   const previewValue =
     verdict === 'keep'
@@ -150,6 +185,7 @@ export function EntryDrawer({
       );
       setVerdict('modify');
       setValue(result.value);
+      setValueTouched(true);
       setTermReplacements(result.replacements);
       setNotice('已套用术语，确认后再保存为裁决。');
     } catch (err) {
@@ -203,7 +239,23 @@ export function EntryDrawer({
           {item.candidate ? (
             <>
               <Field label="结论" value={item.candidate.verdict} />
-              <Field label="建议值" value={item.candidate.value} />
+              <Field
+                label="建议值"
+                value={item.candidate.value}
+                action={
+                  aiValue !== null ? (
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      disabled={busy}
+                      onClick={adoptAiSuggestion}
+                      title="把这条建议填进“改写”的最终值"
+                    >
+                      用这条改写
+                    </button>
+                  ) : undefined
+                }
+              />
               <Field
                 label="自评分"
                 value={item.candidate.confidence === null ? null : item.candidate.confidence.toFixed(2)}
@@ -245,7 +297,7 @@ export function EntryDrawer({
 
         <section className="drawer-section">
           <h3>裁决</h3>
-          <VerdictButtons value={verdict} onChange={setVerdict} disabled={busy} />
+          <VerdictButtons value={verdict} onChange={changeVerdict} disabled={busy} />
           {verdict === 'modify' && (
             <label className="form-row">
               <span>最终值（会写入主文件）</span>
@@ -253,7 +305,10 @@ export function EntryDrawer({
                 className="textarea"
                 rows={3}
                 value={value}
-                onChange={(event) => setValue(event.target.value)}
+                onChange={(event) => {
+                  setValue(event.target.value);
+                  setValueTouched(true);
+                }}
               />
             </label>
           )}
