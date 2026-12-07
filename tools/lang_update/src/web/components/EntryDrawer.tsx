@@ -6,6 +6,7 @@ import type {
   ReviewEntryDto,
 } from '../../shared/domain';
 import { apiGet, apiPatch, apiPost, errorText } from '../api/client';
+import { EvidenceList } from './EvidenceList';
 import { FLAG_LABELS, StatusBadge } from './StatusBadge';
 import { ValidationList } from './ValidationList';
 import { VerdictButtons } from './VerdictButtons';
@@ -47,6 +48,7 @@ export function EntryDrawer({
   onClose,
   onChanged,
   onSaveAsTerm,
+  onSearchPublished,
 }: {
   item: ReviewEntryDto | null;
   runId: string;
@@ -56,6 +58,8 @@ export function EntryDrawer({
   onChanged: () => void;
   /** 在评审页内打开“新建术语”弹窗，不离开当前筛选与分页。 */
   onSaveAsTerm: (item: ReviewEntryDto, value: string | null) => void;
+  /** 在评审页内打开已发布文本搜索，默认带一个查询词。 */
+  onSearchPublished: (query: string) => void;
 }) {
   const [verdict, setVerdict] = useState<DecisionVerdict | null>(null);
   const [value, setValue] = useState('');
@@ -204,7 +208,12 @@ export function EntryDrawer({
                 label="自评分"
                 value={item.candidate.confidence === null ? null : item.candidate.confidence.toFixed(2)}
               />
-              <Field label="旁证" value={item.candidate.evidenceKeys.join('\n') || null} />
+              <EvidenceList
+                key={item.key}
+                runId={runId}
+                citedKeys={item.candidate.evidenceKeys}
+                refs={item.candidate.evidenceRefs ?? []}
+              />
               <Field label="风险" value={item.candidate.risks.join('、') || null} />
               <Field
                 label="来源"
@@ -214,6 +223,13 @@ export function EntryDrawer({
           ) : (
             <p className="muted">还没有 AI 候选（纯人工模式也能完成评审）。</p>
           )}
+          <button
+            type="button"
+            className="btn btn-small"
+            onClick={() => onSearchPublished(item.key)}
+          >
+            在已发布文本中搜索
+          </button>
         </section>
 
         <section className="drawer-section">

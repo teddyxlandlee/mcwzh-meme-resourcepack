@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import type {
   LegacyCorrectionDto,
   LegacyHitDto,
@@ -27,8 +27,12 @@ function validationTone(status: string | null): string {
 export function LegacyPage() {
   const { runId = '' } = useParams<{ runId: string }>();
   const detail = useApi<RunDetailDto>(runId ? `/api/runs/${runId}` : null);
-  const [q, setQ] = useState('');
-  const [layer, setLayer] = useState('');
+  const [searchParams] = useSearchParams();
+  const [q, setQ] = useState(() => searchParams.get('q') ?? '');
+  const [layer, setLayer] = useState(() => {
+    const value = searchParams.get('layer');
+    return value === 'main' || value === 'sfw' || value === 'sfc' ? value : '';
+  });
   const [page, setPage] = useState(1);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null);
   const [editor, setEditor] = useState<{

@@ -712,6 +712,7 @@ POST {baseUrl}/chat/completions
   - 同顶层前缀 + 同二级分组。
 - 取分数最高的 3 条，排除自身；值截断到 120 字符。
 - 旁证只作为“可引用的键集合”交给模型；模型引用集合外的键会被过滤。
+- 候选落 `candidates.evidence_refs_json` 保存生成时的旁证快照（key、值、命中依据、是否被引用）；旧候选为空数组。评审抽屉点 key 可查当前 main/sfw/sfc 值，“为什么是这几条”默认折叠；`GET /api/runs/:id/published?keys=` 提供精确查询。
 
 ### 7.3 人工裁决
 

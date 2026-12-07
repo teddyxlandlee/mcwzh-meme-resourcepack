@@ -181,6 +181,22 @@ export const legacySearchQuerySchema = z.object({
 
 export type LegacySearchQuery = z.infer<typeof legacySearchQuerySchema>;
 
+/** 按精确 key 批量查当前已发布三层值（旁证展开用）。 */
+export const publishedLookupQuerySchema = z.object({
+  keys: z
+    .string()
+    .trim()
+    .min(1)
+    .max(8000)
+    .transform((raw) =>
+      raw
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0),
+    )
+    .pipe(z.array(z.string().min(1).max(500)).min(1).max(50)),
+});
+
 export const legacyCreateSchema = z.object({
   layer: z.enum(LAYERS),
   key: z.string().trim().min(1).max(500),

@@ -56,6 +56,11 @@ const COMMON_SEGMENTS = new Set([
   'dimension',
 ]);
 
+export interface EvidenceRef extends LlmEvidenceRef {
+  /** 命中的结构信号；只用于界面解释，不进入提示词。 */
+  reasons: string[];
+}
+
 export interface EvidenceCandidate {
   key: string;
   value: string;
@@ -134,34 +139,47 @@ export function buildEvidenceIndex(db: Database, config: AppConfig, runId: strin
   return { candidates, segmentFrequency };
 }
 
-function score(
+interface ScoredEvidence {
+  score: number;
+  reasons: string[];
+}
+
+function explain(
   entry: { key: string; en: string | null },
   candidate: EvidenceCandidate,
   segmentFrequency: Map<string, number>,
-): number {
-  if (candidate.key === entry.key) return -1;
+): ScoredEvidence {
+  if (candidate.key === entry.key) return { score: -1, reasons: [] };
   const entrySegments = splitKey(entry.key);
   let total = 0;
 
+  const sharedSegments: Array<{ segment: string; gain: number }> = [];
   for (const segment of entrySegments) {
     if (COMMON_SEGMENTS.has(segment)) continue;
     if (!candidate.segments.includes(segment)) continue;
     const frequency = segmentFrequency.get(segment) ?? 1;
-    total += 3 / Math.max(1, frequency);
+    const gain = 3 / Math.max(1, frequency);
+    total += gain;
+    sharedSegments.push({ segment, gain });
   }
 
   const entryTokens = new Set(tokens(entry.en));
   const candidateTokens = new Set(tokens(candidate.en));
+  const sharedTokens: string[] = [];
   for (const token of entryTokens) {
-    if (candidateTokens.has(token)) total += 1.5;
+    if (candidateTokens.has(token)) {
+      total += 1.5;
+      sharedTokens.push(token);
+    }
   }
 
   const entryLast = lastSegment(entry.key);
-  const entrySuffixes = suffixTokens(entryLast);
+  let suffix: string | null = null;
   const candidateSuffixes = suffixTokens(candidate.lastSegment);
-  for (const suffix of entrySuffixes) {
-    if (candidateSuffixes.includes(suffix)) {
+  for (const part of suffixTokens(entryLast)) {
+    if (candidateSuffixes.includes(part)) {
       total += 2;
+      suffix = part;
       break;
     }
   }
@@ -171,22 +189,42 @@ function score(
   if (candidate.prefix === entryPrefix) total += 0.5;
   if (candidate.secondary === entrySecondary) total += 0.5;
   if (candidate.lastSegment === entryLast) total += 1;
-  return total;
+
+  const reasons: string[] = [];
+  sharedSegments.sort((a, b) => b.gain - a.gain);
+  for (const shared of sharedSegments) {
+    if (shared.segment === entryLast) continue;
+    reasons.push(`同段 ${shared.segment}`);
+    if (reasons.length >= 2) break;
+  }
+  if (sharedTokens.length > 0) reasons.push(`英文词 ${sharedTokens.slice(0, 2).join('/')}`);
+  if (suffix !== null) reasons.push(`同末段 ${suffix}`);
+  else if (candidate.lastSegment === entryLast) reasons.push(`同末段 ${entryLast}`);
+  if (candidate.secondary === entrySecondary && entrySecondary.length > 0) {
+    reasons.push(`同前缀 ${entryPrefix}.${entrySecondary}`);
+  } else if (candidate.prefix === entryPrefix) {
+    reasons.push(`同前缀 ${entryPrefix}`);
+  }
+  return { score: total, reasons: [...new Set(reasons)].slice(0, 3) };
 }
 
-/** 每条差异取分数最高的 3 条旁证；值截断到 120 字符。 */
+/** 每条差异取分数最高的 3 条旁证；值截断到 120 字符，并带上可解释的命中信号。 */
 export function evidenceFor(
   index: EvidenceIndex,
   entry: { key: string; en: string | null },
   limit = 3,
-): LlmEvidenceRef[] {
+): EvidenceRef[] {
   const scored = index.candidates
-    .map((candidate) => ({ candidate, value: score(entry, candidate, index.segmentFrequency) }))
-    .filter((row) => row.value > 0)
-    .sort((a, b) => (b.value === a.value ? (a.candidate.key < b.candidate.key ? -1 : 1) : b.value - a.value))
+    .map((candidate) => ({
+      candidate,
+      ...explain(entry, candidate, index.segmentFrequency),
+    }))
+    .filter((row) => row.score > 0)
+    .sort((a, b) => (b.score === a.score ? (a.candidate.key < b.candidate.key ? -1 : 1) : b.score - a.score))
     .slice(0, limit);
   return scored.map((row) => ({
     key: row.candidate.key,
     value: row.candidate.value.slice(0, 120),
+    reasons: row.reasons,
   }));
 }

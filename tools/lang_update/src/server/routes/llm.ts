@@ -115,6 +115,7 @@ export async function registerLlmRoutes(
       verdict: 'KEEP' | 'MODIFY' | 'REVIEW' | 'SKIP';
       value: string | null;
       evidence_json: string;
+      evidence_refs_json: string;
       confidence: number | null;
       risks_json: string;
       batch_id: string | null;

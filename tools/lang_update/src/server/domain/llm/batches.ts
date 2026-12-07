@@ -19,7 +19,7 @@ import { nowIso } from '../../lib/time';
 import type { GlossaryService } from '../glossary/service';
 import type { GenerateInput } from '../../../shared/api';
 import { DbCapabilityStore } from './capabilities';
-import { evidenceFor, buildEvidenceIndex, type EvidenceIndex } from './evidence';
+import { evidenceFor, buildEvidenceIndex, type EvidenceIndex, type EvidenceRef } from './evidence';
 import { roundUsd } from './cost';
 import {
   MAX_BATCH_SPLIT_DEPTH,
@@ -120,6 +120,8 @@ interface PreparedBatch {
   input: LlmBatchInput;
   cacheKeys: Map<string, string>;
   splitDepth?: number;
+  /** 生成时提供给模型的旁证快照（含值、命中依据）；不进入提示词与缓存 key。 */
+  evidenceRefs: Map<string, EvidenceRef[]>;
 }
 
 interface CacheHit {
@@ -593,7 +595,15 @@ export class LlmGenerationService {
         cacheKeyFor(input, attempt),
       ]),
     );
-    return { batchKey, input, cacheKeys, splitDepth: depth };
+    return {
+      batchKey,
+      input,
+      cacheKeys,
+      splitDepth: depth,
+      evidenceRefs: new Map(
+        entries.map((entry) => [entry.key, batch.evidenceRefs.get(entry.key) ?? []]),
+      ),
+    };
   }
 
   private createBatchRowForBudget(
@@ -677,13 +687,17 @@ export class LlmGenerationService {
       runId,
     ]);
     if (!row) throw new AppError(404, 'BATCH_NOT_FOUND', `批次不存在：${batchId}`);
-    const stored = parseJsonColumn<{ input?: LlmBatchInput } | null>(row.request_json, null);
+    const stored = parseJsonColumn<{
+      input?: LlmBatchInput;
+      evidenceRefs?: Array<[string, EvidenceRef[]]>;
+    } | null>(row.request_json, null);
     if (!stored?.input?.entries?.length) {
       throw new AppError(409, 'BATCH_NOT_FOUND', '该批次没有可复用的输入，请重新生成', {
         batchId,
       });
     }
 
+    const storedEvidence = new Map(stored.evidenceRefs ?? []);
     const chunks = chunkForPolicy(stored.input.entries, config.batchSize, config);
     const prepared: PreparedBatch[] = chunks.map((entries, index) => {
       const batchKey = `${row.batch_key}.r${index + 1}`;
@@ -700,6 +714,13 @@ export class LlmGenerationService {
           attemptsForProfile(input.formatProfile).map((attempt) => [
             `${attempt.apiStyle}/${attempt.formatMode}`,
             cacheKeyFor(input, attempt),
+          ]),
+        ),
+        evidenceRefs: new Map(
+          entries.map((entry) => [
+            entry.key,
+            storedEvidence.get(entry.key) ??
+              entry.evidence.map((ref) => ({ ...ref, reasons: [] })),
           ]),
         ),
       };
@@ -850,6 +871,7 @@ export class LlmGenerationService {
       });
 
       const rowsByKey = new Map(group.map((row) => [row.key, row] as const));
+      const evidenceByKey = new Map<string, EvidenceRef[]>();
       const entries: LlmBatchEntry[] = group.map((row) => {
         const hits = parseJsonColumn<TermHit[]>(row.term_hits_json, []);
         for (const hit of hits) {
@@ -861,13 +883,16 @@ export class LlmGenerationService {
             }
           }
         }
+        const refs = evidenceFor(evidenceIndex, { key: row.key, en: row.en_value });
+        evidenceByKey.set(row.key, refs);
         return {
           key: row.key,
           en: row.en_value ?? '',
           zh: row.zh_value,
           main: row.main_value,
           termHits: [...new Set(hits.map((hit) => hit.en))],
-          evidence: evidenceFor(evidenceIndex, { key: row.key, en: row.en_value }),
+          // 提示词与缓存 key 只看见 key/value；reason 单独随候选落库。
+          evidence: refs.map(({ key, value }) => ({ key, value })),
         };
       });
 
@@ -905,7 +930,14 @@ export class LlmGenerationService {
             cacheKeyFor(batchInput, attempt),
           ]),
         );
-        prepared.push({ batchKey, input: batchInput, cacheKeys });
+        prepared.push({
+          batchKey,
+          input: batchInput,
+          cacheKeys,
+          evidenceRefs: new Map(
+            chunk.map((entry) => [entry.key, evidenceByKey.get(entry.key) ?? []]),
+          ),
+        });
       }
     }
     return prepared;
@@ -939,7 +971,10 @@ export class LlmGenerationService {
         firstAttempt.apiStyle,
         firstAttempt.formatMode,
         batch.input.entries.length,
-        JSON.stringify({ input: batch.input }),
+        JSON.stringify({
+          input: batch.input,
+          evidenceRefs: [...batch.evidenceRefs.entries()],
+        }),
         now,
         config.pricingStatus,
         null,
@@ -966,7 +1001,10 @@ export class LlmGenerationService {
         batch.input.promptVersion,
         batch.input.glossaryHash,
         batch.input.entries.length,
-        JSON.stringify({ input: batch.input }),
+        JSON.stringify({
+          input: batch.input,
+          evidenceRefs: [...batch.evidenceRefs.entries()],
+        }),
         now,
         now,
         JSON.stringify({ code: 'LLM_BUDGET_EXCEEDED', message: '本轮预算已用尽，批次跳过' }),
@@ -1093,15 +1131,21 @@ export class LlmGenerationService {
     const { db } = this.deps;
     db.transaction(() => {
       for (const suggestion of suggestions) {
+        const cited = new Set(suggestion.evidenceKeys);
+        const refs = (batch.evidenceRefs.get(suggestion.key) ?? []).map((ref) => ({
+          ...ref,
+          cited: cited.has(ref.key),
+        }));
         db.run(
           `INSERT INTO candidates (
-             run_id, key, verdict, value, evidence_json, confidence, risks_json,
-             batch_id, model, prompt_version, cached, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             run_id, key, verdict, value, evidence_json, evidence_refs_json,
+             confidence, risks_json, batch_id, model, prompt_version, cached, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(run_id, key) DO UPDATE SET
              verdict = excluded.verdict,
              value = excluded.value,
              evidence_json = excluded.evidence_json,
+             evidence_refs_json = excluded.evidence_refs_json,
              confidence = excluded.confidence,
              risks_json = excluded.risks_json,
              batch_id = excluded.batch_id,
@@ -1115,6 +1159,7 @@ export class LlmGenerationService {
             suggestion.verdict as CandidateVerdict,
             suggestion.value,
             JSON.stringify(suggestion.evidenceKeys),
+            JSON.stringify(refs),
             suggestion.confidence,
             JSON.stringify(suggestion.risks),
             batchId,
@@ -1161,7 +1206,11 @@ export class LlmGenerationService {
           meta.usage.currency,
           meta.usage.pricingStatus ?? 'unknown',
           meta.usage.tokenSource ?? 'usage',
-          JSON.stringify({ input: batch.input, request: meta.request }),
+          JSON.stringify({
+            input: batch.input,
+            evidenceRefs: [...batch.evidenceRefs.entries()],
+            request: meta.request,
+          }),
           JSON.stringify(meta.response),
           now,
           batchId,

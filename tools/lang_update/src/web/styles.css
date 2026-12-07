@@ -1227,3 +1227,74 @@ code,
   flex-direction: column;
   gap: 10px;
 }
+
+.row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.evidence-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.evidence-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.evidence-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.evidence-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.evidence-key {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--primary);
+  font-size: 12.5px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.evidence-key:hover {
+  text-decoration: underline;
+}
+
+.evidence-why {
+  margin-top: 2px;
+}
+
+.evidence-why > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.evidence-why .plain-list {
+  margin: 4px 0 0;
+}
+
+.published-search {
+  width: min(980px, 100%);
+}
+
+.published-results {
+  max-height: 52vh;
+  overflow-y: auto;
+}

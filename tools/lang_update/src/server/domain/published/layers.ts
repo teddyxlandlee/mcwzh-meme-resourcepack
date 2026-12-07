@@ -93,3 +93,21 @@ export function loadPublishedLayers(repoRoot: string): PublishedLayers {
 
   return { main: loaded.main!, sfw: loaded.sfw!, sfc: loaded.sfc! };
 }
+
+export interface PublishedValue {
+  key: string;
+  main: string | null;
+  sfw: string | null;
+  sfc: string | null;
+}
+
+/** 按精确 key 查当前已发布三层值；缺失记 null，不回退、不模糊匹配。 */
+export function lookupPublishedValues(repoRoot: string, keys: string[]): PublishedValue[] {
+  const layers = loadPublishedLayers(repoRoot);
+  return keys.map((key) => ({
+    key,
+    main: layers.main.entries[key] ?? null,
+    sfw: layers.sfw.entries[key] ?? null,
+    sfc: layers.sfc.entries[key] ?? null,
+  }));
+}

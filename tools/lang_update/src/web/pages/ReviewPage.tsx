@@ -17,6 +17,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EntryDrawer } from '../components/EntryDrawer';
 import { GlossaryForm, toCreateInput, type GlossaryFormValues } from '../components/GlossaryForm';
 import { ProgressBar } from '../components/ProgressBar';
+import { PublishedSearchDialog } from '../components/PublishedSearchDialog';
 import { QueueTable } from '../components/QueueTable';
 import { StatusBadge } from '../components/StatusBadge';
 import { StepBar } from '../components/StepBar';
@@ -101,6 +102,8 @@ export function ReviewPage() {
   const [termBusy, setTermBusy] = useState(false);
   const [termError, setTermError] = useState<string | null>(null);
   const [termSaved, setTermSaved] = useState<string | null>(null);
+  const [publishedOpen, setPublishedOpen] = useState(false);
+  const [publishedQuery, setPublishedQuery] = useState('');
 
   useEffect(() => {
     setPage(1);
@@ -210,6 +213,11 @@ export function ReviewPage() {
     } finally {
       setBatchRetryBusy(null);
     }
+  };
+
+  const openPublishedSearch = (query: string): void => {
+    setPublishedQuery(query);
+    setPublishedOpen(true);
   };
 
   const openTermForm = (entry: ReviewEntryDto, value: string | null): void => {
@@ -617,6 +625,13 @@ export function ReviewPage() {
               <option value="decision">待办/error 优先</option>
             </select>
           </label>
+          <button
+            type="button"
+            className="btn btn-small"
+            onClick={() => openPublishedSearch('')}
+          >
+            查已发布文本
+          </button>
         </div>
 
         <p className="hint">
@@ -752,6 +767,7 @@ export function ReviewPage() {
           setTermSaved(null);
         }}
         onSaveAsTerm={openTermForm}
+        onSearchPublished={openPublishedSearch}
         onChanged={() => {
           reload();
           void apiGet<QueueResponse>(`/api/runs/${runId}/entries?${params.toString()}`)
@@ -817,6 +833,13 @@ export function ReviewPage() {
           我明确点名这一批（服务端仍会逐条重算护栏）
         </label>
       </ConfirmDialog>
+
+      <PublishedSearchDialog
+        runId={runId}
+        open={publishedOpen}
+        initialQuery={publishedQuery}
+        onClose={() => setPublishedOpen(false)}
+      />
 
       <GlossaryForm
         open={termOpen}

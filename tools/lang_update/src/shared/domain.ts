@@ -409,10 +409,22 @@ export interface ValidationIssue {
   glossaryId?: string;
 }
 
+export interface CandidateEvidenceRefDto {
+  key: string;
+  /** 生成时提供给模型的值（截断到 120 字符）。 */
+  value: string;
+  /** 为什么这条会被检索出来；旧候选为空数组。 */
+  reasons: string[];
+  /** 模型是否真的引用了它。 */
+  cited: boolean;
+}
+
 export interface CandidateDto {
   verdict: CandidateVerdict;
   value: string | null;
   evidenceKeys: string[];
+  /** 生成时的旁证快照；旧候选为空数组，界面退回到按 key 查当前值。 */
+  evidenceRefs: CandidateEvidenceRefDto[];
   confidence: number | null;
   risks: string[];
   model: string;
@@ -590,6 +602,17 @@ export interface LegacySearchResponse {
   page: number;
   pageSize: number;
   items: LegacyHitDto[];
+}
+
+export interface PublishedValueDto {
+  key: string;
+  main: string | null;
+  sfw: string | null;
+  sfc: string | null;
+}
+
+export interface PublishedLookupResponse {
+  items: PublishedValueDto[];
 }
 
 export interface BuildOutputDto {

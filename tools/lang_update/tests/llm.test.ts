@@ -279,6 +279,22 @@ describe('AI 提案：格式能力链', () => {
     expect(candidate?.value).toBe('商 品 冰砖');
     expect(candidate?.risks_json).toContain('no_evidence');
 
+    // 旁证快照独立于模型引用：被过滤掉的引用仍保留“生成时提供”的值与依据。
+    const snapshotRow = setupResult.db.get<{ evidence_refs_json: string }>(
+      'SELECT evidence_refs_json FROM candidates WHERE run_id = ? AND key = ?',
+      [setupResult.runId, 'block.minecraft.packed_ice_bricks'],
+    );
+    const snapshot = JSON.parse(snapshotRow?.evidence_refs_json ?? '[]') as Array<{
+      key: string;
+      value: string;
+      reasons: string[];
+      cited: boolean;
+    }>;
+    expect(snapshot.length).toBeGreaterThan(0);
+    expect(snapshot.every((ref) => ref.cited === false)).toBe(true);
+    expect(snapshot.every((ref) => ref.value.length > 0)).toBe(true);
+    expect(snapshot.every((ref) => ref.reasons.length > 0)).toBe(true);
+
     const allowed = setupResult.db.get<{ verdict: string }>(
       'SELECT verdict FROM candidates WHERE run_id = ? AND key = ?',
       [setupResult.runId, 'block.minecraft.chiseled_packed_ice'],
@@ -353,7 +369,11 @@ describe('旁证检索', () => {
     const refs = evidenceFor(index, { key: 'block.minecraft.packed_ice_bricks', en: 'Packed Ice Bricks' });
     expect(refs.length).toBeGreaterThan(0);
     expect(refs.every((ref) => ref.key !== 'block.minecraft.packed_ice_bricks')).toBe(true);
-    expect(refs.some((ref) => ref.key === 'block.minecraft.packed_ice')).toBe(true);
+    const packedIce = refs.find((ref) => ref.key === 'block.minecraft.packed_ice');
+    expect(packedIce).toBeDefined();
+    expect(packedIce?.value).toBe('商 品 冰');
+    expect(packedIce?.reasons.length).toBeGreaterThan(0);
+    expect(packedIce?.reasons.join(' ')).toMatch(/同段|同末段|同前缀|英文词/);
     void server;
   });
 });

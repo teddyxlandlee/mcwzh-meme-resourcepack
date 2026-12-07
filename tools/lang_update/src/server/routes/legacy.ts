@@ -3,11 +3,13 @@ import {
   legacyCreateSchema,
   legacySearchQuerySchema,
   legacyUpdateSchema,
+  publishedLookupQuerySchema,
 } from '../../shared/api';
 import { parseInput } from '../lib/http';
 import { getActorName } from '../lib/settings';
 import type { AppServices } from '../services';
 import { searchLegacy } from '../domain/legacy/search';
+import { lookupPublishedValues } from '../domain/published/layers';
 import {
   discardCorrection,
   ensureCorrectionsValidated,
@@ -24,6 +26,13 @@ export async function registerLegacyRoutes(
 ): Promise<void> {
   const { db, config, glossary, matchers, runs } = services;
   const deps: CorrectionDeps = { db, config, glossary, registry: matchers };
+
+  app.get('/api/runs/:id/published', async (request) => {
+    const runId = (request.params as { id: string }).id;
+    runs.requireRun(runId);
+    const { keys } = parseInput(publishedLookupQuerySchema, request.query);
+    return { items: lookupPublishedValues(config.repoRoot, keys) };
+  });
 
   app.get('/api/runs/:id/legacy', async (request) => {
     const runId = (request.params as { id: string }).id;

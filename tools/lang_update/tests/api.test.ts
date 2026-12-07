@@ -153,6 +153,44 @@ describe('HTTP API', () => {
     expect(allowed.statusCode).toBe(201);
   });
 
+  it('已发布值精确查询：旁证展开用', async () => {
+    if (!app) throw new Error('app 未初始化');
+    const created = await createRun();
+    const runId = (created.json() as { run: { id: string } }).run.id;
+    const keys = 'block.minecraft.packed_ice,existing.key,missing.key';
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/runs/${runId}/published?keys=${encodeURIComponent(keys)}`,
+    });
+    expect(response.statusCode).toBe(200);
+    const items = response.json().items as Array<{
+      key: string;
+      main: string | null;
+      sfw: string | null;
+      sfc: string | null;
+    }>;
+    expect(items.map((item) => item.key)).toEqual(keys.split(','));
+    expect(items[0]).toEqual({
+      key: 'block.minecraft.packed_ice',
+      main: '商 品 冰',
+      sfw: null,
+      sfc: null,
+    });
+    expect(items[1]?.sfc).toBe('安全值');
+    expect(items[2]).toEqual({
+      key: 'missing.key',
+      main: null,
+      sfw: null,
+      sfc: null,
+    });
+
+    const empty = await app.inject({
+      method: 'GET',
+      url: `/api/runs/${runId}/published?keys=`,
+    });
+    expect(empty.statusCode).toBe(400);
+  });
+
   it('抓取 job → diffed；队列可读且无裁决写入口', async () => {
     if (!app) throw new Error('app 未初始化');
     const created = await createRun();

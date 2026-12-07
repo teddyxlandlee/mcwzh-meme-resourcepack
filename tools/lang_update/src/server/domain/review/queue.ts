@@ -43,6 +43,7 @@ interface CandidateJoinRow {
   candidate_verdict: CandidateDto['verdict'] | null;
   candidate_value: string | null;
   candidate_evidence_json: string | null;
+  candidate_evidence_refs_json: string | null;
   candidate_confidence: number | null;
   candidate_risks_json: string | null;
   candidate_model: string | null;
@@ -112,6 +113,10 @@ function toReviewEntry(row: JoinedRow): ReviewEntryDto {
           verdict: row.candidate_verdict,
           value: row.candidate_value,
           evidenceKeys: parseJsonColumn<string[]>(row.candidate_evidence_json ?? '[]', []),
+          evidenceRefs: parseJsonColumn<CandidateDto['evidenceRefs']>(
+            row.candidate_evidence_refs_json ?? '[]',
+            [],
+          ),
           confidence: row.candidate_confidence,
           risks: parseJsonColumn<string[]>(row.candidate_risks_json ?? '[]', []),
           model: row.candidate_model ?? '',
@@ -153,6 +158,7 @@ const JOIN_COLUMNS = `
   c.verdict AS candidate_verdict,
   c.value AS candidate_value,
   c.evidence_json AS candidate_evidence_json,
+  c.evidence_refs_json AS candidate_evidence_refs_json,
   c.confidence AS candidate_confidence,
   c.risks_json AS candidate_risks_json,
   c.model AS candidate_model,

@@ -54,6 +54,7 @@ interface CandidateRow {
   verdict: CandidateDto['verdict'];
   value: string | null;
   evidence_json: string;
+  evidence_refs_json: string;
   confidence: number | null;
   risks_json: string;
   batch_id: string | null;
@@ -101,6 +102,7 @@ export function toCandidateDto(row: CandidateRow): CandidateDto {
     verdict: row.verdict,
     value: row.value,
     evidenceKeys: parseJsonColumn<string[]>(row.evidence_json, []),
+    evidenceRefs: parseJsonColumn<CandidateDto['evidenceRefs']>(row.evidence_refs_json ?? '[]', []),
     confidence: row.confidence,
     risks: parseJsonColumn<string[]>(row.risks_json, []),
     model: row.model,
@@ -462,6 +464,11 @@ export function applyAllTerms(value: string, layer: 'main' | 'sfw' | 'sfc', term
   return applyTermVariants(value, layer, terms);
 }
 
+function normalizeCandidateSnapshot(candidate: CandidateDto | null): CandidateDto | null {
+  if (!candidate) return null;
+  return { ...candidate, evidenceRefs: candidate.evidenceRefs ?? [] };
+}
+
 export function listDecisionRevisions(
   db: Database,
   runId: string,
@@ -479,7 +486,7 @@ export function listDecisionRevisions(
     action: row.action,
     before: parseJsonColumn<DecisionDto | null>(row.before_json, null),
     after: parseJsonColumn<DecisionDto | null>(row.after_json, null),
-    candidate: parseJsonColumn<CandidateDto | null>(row.candidate_json, null),
+    candidate: normalizeCandidateSnapshot(parseJsonColumn<CandidateDto | null>(row.candidate_json, null)),
     evidenceKeys: parseJsonColumn<string[]>(row.evidence_json, []),
     actor: row.actor,
     note: row.note,
