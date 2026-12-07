@@ -8,7 +8,7 @@ import type {
 import type { Database } from '../../db/database';
 import { AppError } from '../../lib/http';
 import { parseJsonColumn } from '../../lib/json';
-import { formatMoney } from '../../../shared/money';
+import { formatCount, formatMoney } from '../../../shared/money';
 import type { GlossaryService } from '../glossary/service';
 import type { RunService } from '../runs/service';
 import { listCorrections } from '../legacy/corrections';
@@ -123,15 +123,15 @@ export class ReportService {
     lines.push('', '## AI 批次与成本', '');
     lines.push(
       table(
-        ['批次', '成功', '失败', '预算跳过', '缓存', '输入 tokens', '输出 tokens', '费用'],
+        ['批次', '成功', '失败', '预算跳过', '缓存', '输入 tokens', '输出 tokens', '估算费用'],
         [[
           String(batches.batches),
           String(batches.succeeded),
           String(batches.failed),
           String(batches.skippedBudget),
           String(batches.cached),
-          String(batches.inputTokens),
-          String(batches.outputTokens),
+          formatCount(batches.inputTokens),
+          formatCount(batches.outputTokens),
           formatMoney(batches.usd, batches.currency),
         ]],
       ),

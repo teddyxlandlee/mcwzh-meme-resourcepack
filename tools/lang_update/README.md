@@ -47,7 +47,7 @@ pnpm start          # 单进程 http://127.0.0.1:43779，同时提供 API 与 SP
 | `pnpm dev` | 同时启动 API（tsx watch）与 Vite |
 | `pnpm build` | 构建前端与服务端 |
 | `pnpm start` | 启动生产进程（默认 `127.0.0.1:43779`） |
-| `pnpm test` | Vitest（105 个用例） |
+| `pnpm test` | Vitest（116 个用例） |
 | `pnpm typecheck` | 服务端 + 前端严格 TypeScript 检查 |
 | `pnpm clean` | 删除 `dist/` 与 `data/` |
 
@@ -81,20 +81,20 @@ pnpm start          # 单进程 http://127.0.0.1:43779，同时提供 API 与 SP
 | 模型 | 空 | 例如 `deepseek-chat` |
 | API Key | 空 | 只写不读；接口只返回 `apiKeySet`；日志/导出/审计永不出现 |
 | 格式档位 | `auto` | Responses `json_schema` → Chat `json_schema` → Chat `json_object` 逐级降级 |
-| 温度 / 最大输出 tokens | 0.3 / 2048 | |
-| 每批条目 | 40 | 按 key 顶层前缀分组后再切片 |
+| 温度 / 每请求最低输出预算 | 0.3 / 2048 | 实际预算按 400 tokens/条放大，上限 32768 |
+| 每批条目 | 40 | 按 key 顶层前缀分组后先切片，再按输出预算切 |
 | 计价方式 | 自动 | 自动使用内置 DeepSeek 峰谷价；也可切“自定义单价” |
 | 单轮预算 | ¥1.00 | 0 = 不限；自动/自定义计价不可用时只统计 tokens、不拦预算 |
 | 输入/输出单价 | 0 / 0 | 仅自定义模式使用，按所选币种 / 百万 tokens |
 | 请求超时 | 120000 ms | |
-| 思考模式 | 关闭 | 翻译批次推荐关闭，JSON 更稳、更省；可切“模型默认/开启” |
+| 推理强度 | 关闭 | `off/low/high/max`；关闭时显式发送 `thinking.type=disabled` / `reasoning.effort=none` |
 | 网络重试 | 2 | 429/5xx/网络错误指数退避 |
 | 坏 JSON 重试 | 2 | 每个格式档位内重试，再降级到下一档 |
 | Prompt 版本 | `memify-v1` | 改提示词必须改版本，提案缓存随之失效 |
 
 能力矩阵会记录每个 `endpoint + model` 的三种结构化输出档位是否被接受；被拒的档位不再重复打 4xx。`401 / 403 / 429 / 5xx` 不会被当成格式问题降级（429 与 5xx 按指数退避重试）。
 
-**成本**：默认按 DeepSeek 官方人民币峰谷价自动计价（`deepseek-flash` / `deepseek-v4-pro`，缓存命中/未命中分开计），失败请求的 token 也计入；结果同时显示 tokens 与金额。模型不在内置价目表时诚实显示“未计价”，不会显示成 0。每个批次的每次 HTTP 调用（含 429 重试、降级、坏 JSON 重试）都会单独落库，评审页可点“调用日志”查看完整请求体与原始响应。
+**成本**：自动官方价只对 `https://api.deepseek.com`（含 `/v1`）生效（`deepseek-flash` / `deepseek-v4-pro`，缓存命中/未命中分开计）；第三方端点或模型不在内置价目表时显示“消费未知”，不会显示成 0。失败请求的 token 也计入。tokens 使用千分位并排在费用前，金额统一标“估算”。每个批次的每次 HTTP 调用（含 429 重试、降级、坏 JSON 重试）都会单独落库，评审页可点“调用日志”查看完整请求体、原始响应、截断原因与时间戳。
 
 ## 通用安全词
 
@@ -132,7 +132,7 @@ tools/lang_update/
 └── dist/                git 忽略：构建产物
 ```
 
-- `data/workbench.sqlite` 是运行态主库（WAL 同目录）。迁移 `0001_init.sql` / `0002_m2_pipeline.sql` / `0003_llm_telemetry_cost.sql` / `0004_llm_thinking.sql` 在事务内执行。
+- `data/workbench.sqlite` 是运行态主库（WAL 同目录）。迁移 `0001_init.sql` / `0002_m2_pipeline.sql` / `0003_llm_telemetry_cost.sql` / `0004_llm_thinking.sql` / `0005_m21_stability_pricing.sql` 在事务内执行。
 - `data/cache/versions/<id>/` 保留 `version.json`、`en_us.json`、`zh_cn.json`、`asset_index.json`，断网仍可重算差异。
 - `data/baselines/<id>/` 只保存显式归档的基线快照。
 - `data/backups/<writebackId>/` 保存每次写回前的三文件与 `manifest.json`（路径、sha1、大小）；撤回只允许最新一次写回，且文件 sha1 必须与写回输出一致。
@@ -141,7 +141,9 @@ tools/lang_update/
 ## 里程碑 2 能力
 
 - **精确版本抓取 / 五类差异 / 基线**：沿用 M1；没有归档基线时后三类诚实返回 `null`。
-- **AI 提案**：按 `key` 顶层前缀分组、每批 ≤ 40；旁证检索只把“可引用的键”交给模型；服务端强制归一化（多余 key 丢弃、缺失补 `REVIEW`、MODIFY 无值/无旁证降级 `REVIEW`）。缓存命中不计费并标“旧结果”；预算到上限后剩余批次标 `skipped_budget`。
+- **AI 提案**：按 `key` 顶层前缀分组，先按 `llm.batchSize` 切批，再按 `400 tokens/条` 的输出预算和 prompt 大小切；旁证检索只把“可引用的键”交给模型；服务端强制归一化（多余 key 丢弃、缺失补 `REVIEW`、MODIFY 无值/无旁证降级 `REVIEW`）。缓存命中不计费并标“旧结果”；预算到上限后剩余批次标 `skipped_budget`。
+- **生成稳定性**：`finish_reason=length` / `incomplete=max_output_tokens` 明确报 `LLM_OUTPUT_TRUNCATED`，不再伪装成“不是合法 JSON”；截断不按坏 JSON 重试，超过输出预算会切批。
+- **推理默认关闭**：`llm.reasoningEffort` 默认 `off`，不按模型名判断；关闭时 Chat 发 `thinking.type=disabled`、Responses 发 `reasoning.effort=none`，用户可手动选 `low/high/max`。
 - **人工裁决**：逐条 `keep / modify / skip`、行内改值、备注、打回、`套用术语`、`存为术语`；每条裁决写 `decision_revisions`（before/after + 候选快照 + 旁证 + 经手人）。
 - **批量接受 KEEP**：服务端逐条重算护栏（未裁决、候选 KEEP 或纯人工模式、非 error、覆盖层无值、非 `zh_without_en`），可整批撤回；重复执行幂等。
 - **确定性校验**：占位符、`§` 格式码、换行、空白、长度、术语逐层 + 空串；聚合 `error > warn > info > ok`，`error` 阻断写回。术语/阈值/安全词变化用 `inputs_hash` 让旧校验失效。
@@ -150,7 +152,7 @@ tools/lang_update/
 - **报告**：写回 + 复查报告、本轮汇总支持 Markdown / JSON 下载。
 - **术语影响面**：主文件 / sfw / sfc / 本轮候选 / 已裁决各命中多少条。
 - **打包**：调用仓库现有 `preset_build.js`（一次 8 个 zip），前置检查、日志捕获、产物扫描；跑完恢复被脚本改写的 `mappings/mapping.json`（原本不存在则删除）。
-- **调用日志与成本**：每次 LLM HTTP 调用落 `llm_attempts`（请求/原始响应/状态/tokens/费用）；失败批可“重跑全部失败批”；DeepSeek 自动峰谷计价，未计价时明确显示“未计价”而不是 0。默认关闭思考模式，避免思维链混入正文、挤占输出与额外计费。
+- **调用日志与成本**：每次 LLM HTTP 调用落 `llm_attempts`（请求/原始响应/状态/tokens/费用/截断原因/时间戳）；失败批可“重跑全部失败批”，旧失败批会按当前 batchSize 重切。自动官方价只对 `https://api.deepseek.com`（含 `/v1`）生效；其他端点/未知模型显示“消费未知”，不 fallback 0。token 用千分位并排在费用前，金额统一标“估算”。
 - **前端引导**：步骤条与“下一步做什么”、任务可恢复（URL `?job=` + localStorage + SSE/轮询兜底）、基线入口常驻、写回阻断原因、成本可见。
 
 ## HTTP API 一览
@@ -214,12 +216,12 @@ tools/lang_update/
 ## 测试与验收
 
 ```bash
-pnpm test        # 105 个用例
+pnpm test        # 116 个用例
 pnpm typecheck
 pnpm build && pnpm start
 ```
 
-自动化测试覆盖：
+自动化测试覆盖（当前 116 项）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -230,7 +232,9 @@ pnpm build && pnpm start
 | `tests/fetch.test.ts` | 假 HTTP + 小 zip：sha1/大小校验、只解压 `en_us`、asset index 取 `zh_cn`、缓存复用、失败阶段 |
 | `tests/validation.test.ts` | 占位符类型/数量/编号/顺序、`§` 序列、换行位置、首尾空格、NBSP、长度比、术语逐层、聚合、`inputs_hash` 失效 |
 | `tests/decision.test.ts` | keep 解析、modify 必填、skip、乐观锁、打回、套用术语（浮冰→商 品 冰）、修订史候选快照、批量护栏/幂等/撤回、纯人工模式 |
-| `tests/llm.test.ts` | 三档降级与能力缓存、401 不降级、429 重试、坏 JSON 重试、思考模式关闭、Responses 思维链不混入正文、调用日志落库、失败批计费、DeepSeek 自动峰谷价、失败批重跑、旁证过滤、缓存不计费、预算跳过、Key 脱敏 |
+| `tests/llm.test.ts` | 三档降级与能力缓存、401 不降级、429 重试、坏 JSON 重试、batchSize/输出预算、截断识别、reasoning 默认关闭、官方/非官方计价、调用日志落库、失败批计费、失败批重切、缓存兼容、并发上限、旁证过滤、缓存不计费、预算跳过、Key 脱敏 |
+| `tests/pricing.test.ts` | 官方端点白名单、第三方/别名不自动计价、峰谷时间 |
+| `tests/format.test.ts` | token 千分位、金额“估算/消费未知” |
 | `tests/writeback.test.ts` | 保序/新键插入/不删历史键、已有覆盖值保留、术语→安全词派生、缺层变体跳过、阻断、备份、审计、幂等、PREVIEW_STALE、FILE_CHANGED、修正压过裁决 |
 | `tests/audit.test.ts` | 重复键扫描、非法 JSON、CRLF、键数减少、无关键被改、九项检查全通过 |
 | `tests/legacy.test.ts` | 三层搜索、修正旧值冲突、即时校验、丢弃/重建、写回 applied、撤回回 draft |
@@ -290,7 +294,7 @@ pnpm build && pnpm start
 - **`VERSION_NOT_FOUND`**：版本号必须逐字匹配 Mojang 清单；响应里的 `suggestions` 是相近版本，不会自动替代。
 - **`LLM_NOT_CONFIGURED`**：设置页没填 Base URL / 模型 / Key；也可用 `LLM_API_KEY`。纯人工流程不需要它。
 - **`LLM_FORMAT_UNSUPPORTED`**：上游三档结构化输出都不接受。换模型或强制 `object` 档位；能力矩阵可看探测结果。
-- **成本显示“未计价”**：当前模型不在内置 DeepSeek 价目表，且没有填自定义单价；点批次“调用日志”可看 tokens 与原始响应。
+- **成本显示“消费未知”**：自动价只对官方 `https://api.deepseek.com`（含 `/v1`）生效；第三方端点或模型不在内置价目表时不会猜价。点批次“调用日志”可看 tokens 与原始响应。
 - **`LLM_BUDGET_EXCEEDED`**：开始生成时本轮预算已用尽。提高预算，或把计价方式切到不支持的模型/单价 0 关闭拦截。
 - **`PENDING_ENTRIES` / `VALIDATION_ERRORS`**：写回前仍有待办或 error；按预演里的链接去评审/校验页处理。
 - **`PREVIEW_STALE`**：预演后裁决/修正/文件变了；重新预演。
@@ -301,7 +305,7 @@ pnpm build && pnpm start
 - **pnpm 报 `ERR_PNPM_IGNORED_BUILDS`**：执行 `pnpm install --allow-build=esbuild`。
 - **前端 404（生产）**：先 `pnpm build`；`dist/web` 不存在时后端只提供 API。
 - **术语快照显示 stale**：`glossary.json` 与数据库 revision/hash 不一致；任一术语变更会重写它，或手动 `GET /api/glossary/export` 覆盖文件。
-- **想彻底重置 run / 缓存**：先停进程，再删除 `tools/lang_update/data/`。SQLite、版本缓存、基线、备份与 tmp 都会在下次启动时重建；`glossary.json`、`safe-words.json` 与 `builds/` 不受影响。新库会自动应用 `0001` + `0002` + `0003` + `0004` 迁移。M1 的数据理论上可被 `0002` 增量迁移，但清空后从空库开始最干净。
+- **想彻底重置 run / 缓存**：先停进程，再删除 `tools/lang_update/data/`。SQLite、版本缓存、基线、备份与 tmp 都会在下次启动时重建；`glossary.json`、`safe-words.json` 与 `builds/` 不受影响。新库会自动应用 `0001` + `0002` + `0003` + `0004` + `0005` 迁移。M1 的数据理论上可被 `0002` 增量迁移，但清空后从空库开始最干净。
 - **Key 会出现在哪里？** 只在 SQLite `settings` 表的 `llm.apiKey`（或环境变量）与上游 `Authorization` 头；接口、日志、审计、导出、调用日志都只出现 `apiKeySet` 或 `[REDACTED]`。
 
 ## 里程碑 3（明确不做）
@@ -310,4 +314,4 @@ pnpm build && pnpm start
 
 ## 设计文档状态
 
-里程碑 2 已按 `docs/milestone-2-design.md` 实现（2026-12-06）。该文档保留为 ADR / 历史设计记录；行为以本 README 与代码为准。实现过程中确认/细化的点记录在该文档顶部的“实现说明”。
+里程碑 2 已按 `docs/milestone-2-design.md` 实现（2026-12-06）；M2.1 按 `docs/milestone-2.1-design.md` 实现（2026-12-07）。设计文档保留为 ADR / 历史记录；行为以本 README 与代码为准。实现过程中确认/细化的点记录在设计文档顶部的“实现说明”。

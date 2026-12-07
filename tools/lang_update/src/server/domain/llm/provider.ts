@@ -1,4 +1,4 @@
-import type { Severity } from '../../../shared/domain';
+import type { PricingStatus, Severity, TokenSource } from '../../../shared/domain';
 
 /** 里程碑 2：LLM 只提案，人签字。 */
 
@@ -44,6 +44,8 @@ export interface LlmBatchInput {
   formatProfile: LlmFormatProfile;
   entries: LlmBatchEntry[];
   terms: LlmBatchTerm[];
+  /** 本批实际输出预算；缺省时 provider 用全局 maxTokens。 */
+  maxOutputTokens?: number;
 }
 
 export interface LlmSuggestion {
@@ -78,6 +80,11 @@ export interface LlmAttemptRecord {
   cacheMissTokens: number | null;
   cost: number | null;
   currency: string | null;
+  pricingStatus: PricingStatus;
+  tokenSource: TokenSource;
+  finishReason: string | null;
+  incompleteReason: string | null;
+  truncated: boolean;
   startedAt: string;
   finishedAt: string;
   durationMs: number;
@@ -91,6 +98,8 @@ export interface LlmUsage {
   /** 计价金额；币种见 currency。字段名沿用历史列 usd。 */
   usd: number | null;
   currency: string | null;
+  pricingStatus: PricingStatus;
+  tokenSource: TokenSource;
 }
 
 export interface LlmBatchResult {
@@ -113,6 +122,7 @@ export interface LlmProvider {
 
 export interface LlmCapabilityStore {
   get(endpoint: string, model: string, identifier?: string): LlmCapabilitySnapshot | null;
+  markReasoningUnsupported?(endpoint: string, model: string, identifier?: string): void;
   record(
     endpoint: string,
     model: string,
@@ -128,6 +138,7 @@ export interface LlmCapabilitySnapshot {
   responsesSchema: boolean;
   chatSchema: boolean;
   chatObject: boolean;
+  reasoningUnsupported: boolean;
   checkedAt: string;
   lastError: string | null;
   /** 已经实际探测过的档位（`responses/json_schema` 等）；未在列表里的位是“未知”而非“不支持”。 */

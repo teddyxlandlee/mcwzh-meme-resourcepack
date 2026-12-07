@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { LlmAttemptDto } from '../../shared/domain';
-import { formatMoney } from '../../shared/money';
+import { formatCount, formatDateTime, formatMoney } from '../../shared/money';
 import { useApi } from '../hooks/useApi';
 
 function statusTone(status: LlmAttemptDto['status']): string {
@@ -46,15 +46,17 @@ export function AttemptDrawer({
           <section key={attempt.id} className="attempt-card">
             <div className="row gap">
               <span className="mono">#{attempt.attemptNo}</span>
-              <span className={statusTone(attempt.status)}>{attempt.status}</span>
+              <span className={statusTone(attempt.status)}>
+                {attempt.truncated ? '输出截断' : attempt.status}
+              </span>
               <span className="mono small">
                 {attempt.apiStyle}/{attempt.formatMode}
               </span>
               <span className="muted small">HTTP {attempt.httpStatus ?? '—'}</span>
-              <span className="muted small">{attempt.durationMs} ms</span>
+              <span className="muted small">{formatCount(attempt.durationMs)} ms</span>
               <span className="small">
-                tokens {attempt.inputTokens ?? '—'} in（缓存 {attempt.cacheHitTokens ?? '—'}）/
-                {attempt.outputTokens ?? '—'} out
+                tokens {formatCount(attempt.inputTokens)} in（缓存 {formatCount(attempt.cacheHitTokens)}）/
+                {formatCount(attempt.outputTokens)} out
               </span>
               <span className="small">{formatMoney(attempt.cost, attempt.currency)}</span>
               <button
@@ -70,6 +72,14 @@ export function AttemptDrawer({
                 {attempt.error.code}：{attempt.error.message}
               </div>
             )}
+            {(attempt.finishReason || attempt.incompleteReason) && (
+              <div className="muted small">
+                finish_reason={attempt.finishReason ?? '—'} · incomplete={attempt.incompleteReason ?? '—'}
+              </div>
+            )}
+            <div className="muted small">
+              {formatDateTime(attempt.startedAt)} → {formatDateTime(attempt.finishedAt)}
+            </div>
             {openId === attempt.id && (
               <div className="attempt-payload">
                 <div className="field-label">请求体</div>

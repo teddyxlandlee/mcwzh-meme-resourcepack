@@ -4,7 +4,10 @@ import type {
   GlossaryEntryDto,
   LlmAttemptDto,
   LlmBatchDto,
+  PricingStatus,
+  ReasoningEffort,
   TermHit,
+  TokenSource,
 } from '../../../shared/domain';
 import type { AppConfig } from '../../config';
 import type { Database } from '../../db/database';
@@ -17,7 +20,14 @@ import type { GlossaryService } from '../glossary/service';
 import type { GenerateInput } from '../../../shared/api';
 import { DbCapabilityStore } from './capabilities';
 import { evidenceFor, buildEvidenceIndex, type EvidenceIndex } from './evidence';
-import { estimateBatchUsd, roundUsd } from './cost';
+import { roundUsd } from './cost';
+import {
+  MAX_BATCH_SPLIT_DEPTH,
+  MAX_REQUEST_OUTPUT_TOKENS,
+  OUTPUT_TOKENS_PER_ENTRY,
+  reasoningReserve,
+  requestMaxTokens,
+} from './budget';
 import {
   buildMessages,
   userPromptChars,
@@ -79,6 +89,14 @@ interface BatchRow {
   cache_miss_tokens: number | null;
   usd: number | null;
   currency: string | null;
+  cost_amount: number | null;
+  cost_currency: string | null;
+  pricing_status: PricingStatus;
+  pricing_note: string | null;
+  token_source: TokenSource | null;
+  retry_of: string | null;
+  superseded_by: string | null;
+  reserved_usd: number;
   request_json: string;
   response_json: string | null;
   error_json: string | null;
@@ -101,6 +119,7 @@ interface PreparedBatch {
   batchKey: string;
   input: LlmBatchInput;
   cacheKeys: Map<string, string>;
+  splitDepth?: number;
 }
 
 interface CacheHit {
@@ -186,6 +205,12 @@ function toBatchDto(row: BatchRow): LlmBatchDto {
     cacheMissTokens: row.cache_miss_tokens,
     usd: row.usd,
     currency: row.currency,
+    costAmount: row.cost_amount ?? row.usd,
+    costCurrency: row.cost_currency ?? row.currency,
+    pricingStatus: row.pricing_status ?? 'legacy_unknown',
+    tokenSource: row.token_source ?? 'legacy',
+    retryOf: row.retry_of,
+    supersededBy: row.superseded_by,
     error: parseJsonColumn<LlmBatchDto['error']>(row.error_json, null),
     createdAt: row.created_at,
     startedAt: row.started_at,
@@ -288,120 +313,94 @@ export class LlmGenerationService {
 
     this.setRunStatus(runId, 'generating');
     const capabilities = new DbCapabilityStore(db);
-    let activeBatchId = '';
-    const provider =
-      this.deps.generateProvider?.(config, capabilities) ??
-      this.createProvider(config, capabilities, () => activeBatchId);
-
-    const roundStartSpend = this.currentRoundSpend(runId);
-    let spent = roundStartSpend;
-    let budgetExceeded = false;
+    const totals = { input: 0, output: 0, cacheHit: 0, cacheMiss: 0, cost: 0 };
     let failed = 0;
     let skippedBudget = 0;
     let cached = 0;
     let unsupportedFormats = 0;
-    let lastAttempt: LlmFormatAttempt | null = null;
-    const totals = { input: 0, output: 0, cacheHit: 0, cacheMiss: 0, cost: 0 };
+    const lastAttemptRef: { value: LlmFormatAttempt | null } = { value: null };
     let costCurrency: string | null = null;
+    let budgetExhausted = false;
+    let completed = 0;
     const symbol = currencySymbol(this.rates(config)?.currency ?? config.currency);
+    const queue = [...prepared];
+    const total = prepared.length;
 
-    for (let index = 0; index < prepared.length; index += 1) {
-      const batch = prepared[index]!;
-      const fraction = (index + 1) / prepared.length;
-      const cacheHit = input.regenerate ? null : this.lookupCache(batch, config);
-      if (!cacheHit) {
-        const estimate = this.estimateBatchCost(batch.input, config);
-        if (
-          estimate !== null &&
-          config.roundBudgetUsd > 0 &&
-          spent + estimate > config.roundBudgetUsd
-        ) {
-          const remaining = prepared.slice(index);
-          for (const row of remaining) this.skipBatchForBudget(runId, row);
-          skippedBudget = remaining.length;
-          budgetExceeded = true;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (budgetExhausted) return;
+        const batch = queue.shift();
+        if (!batch) return;
+
+        const outcome = await this.executePreparedBatch(
+          runId,
+          batch,
+          config,
+          capabilities,
+          input.regenerate,
+          onProgress,
+        );
+
+        if (outcome.budgetDenied) {
+          budgetExhausted = true;
+          this.skipBatchForBudget(runId, batch);
+          skippedBudget += 1 + queue.length;
+          for (const remaining of queue.splice(0)) this.skipBatchForBudget(runId, remaining);
           onProgress?.({
             phase: 'budget',
-            progress: fraction,
-            message: `预算上限 ${symbol}${config.roundBudgetUsd.toFixed(2)} 已到，剩余 ${remaining.length} 批跳过`,
+            progress: 1,
+            message: `预算上限 ${symbol}${config.roundBudgetUsd.toFixed(2)} 已到，剩余 ${skippedBudget} 批跳过`,
           });
-          break;
+          return;
         }
-      }
 
-      const batchRow = this.createBatchRow(runId, batch, config);
-      activeBatchId = batchRow.id;
-      onProgress?.({
-        phase: 'llm_batch',
-        progress: (index + 0.1) / prepared.length,
-        message: `batch ${batch.batchKey} 开始（${index + 1}/${prepared.length} 批），已花 ${symbol}${spent.toFixed(3)}`,
-      });
-
-      if (cacheHit) {
-        cached += 1;
-        lastAttempt = cacheHit.attempt;
-        this.applyBatchResult(runId, batch, batchRow.id, cacheHit.suggestions, {
-          cached: true,
-          attempt: cacheHit.attempt,
-          usage: {
-            inputTokens: cacheHit.inputTokens,
-            outputTokens: cacheHit.outputTokens,
-            cacheHitTokens: cacheHit.cacheHitTokens,
-            cacheMissTokens: cacheHit.cacheMissTokens,
-            usd: 0,
-            currency: cacheHit.currency ?? this.rates(config)?.currency ?? config.currency,
-          },
-          request: { cacheKey: cacheHit.attempt },
-          response: { suggestions: cacheHit.suggestions, warnings: cacheHit.warnings, cached: true },
-        });
-      } else {
-        try {
-          const result = await provider.generate(batch.input, new AbortController().signal);
-          lastAttempt = { apiStyle: result.apiStyle, formatMode: result.formatMode };
-          const allowed = new Map<string, Set<string>>();
-          for (const entry of batch.input.entries) {
-            allowed.set(entry.key, new Set(entry.evidence.map((ref) => ref.key)));
+        if (outcome.usage) {
+          this.accumulate(totals, outcome.usage);
+          if (outcome.usage.cost !== null) {
+            costCurrency = outcome.usage.currency ?? costCurrency;
           }
-          const normalized = normalizeBatchResult(batch.input, result.suggestions, allowed);
-          this.applyBatchResult(runId, batch, batchRow.id, normalized.suggestions, {
-            cached: false,
-            attempt: lastAttempt,
-            usage: result.usage,
-            request: result.requestBody ?? batch.input,
-            response: { suggestions: normalized.suggestions, warnings: normalized.warnings },
-          });
-          const usage = this.refreshBatchUsage(batchRow.id);
-          this.accumulate(totals, usage);
-          spent += usage.cost ?? 0;
-          costCurrency = usage.currency ?? costCurrency;
-          this.storeCache(batch, config, lastAttempt, result, normalized);
-        } catch (error) {
-          const appError = toAppError(error);
-          if (appError.code === 'LLM_FORMAT_UNSUPPORTED') unsupportedFormats += 1;
-          failed += 1;
-          this.failBatch(batchRow.id, appError);
-          const usage = this.refreshBatchUsage(batchRow.id);
-          this.accumulate(totals, usage);
-          spent += usage.cost ?? 0;
-          costCurrency = usage.currency ?? costCurrency;
         }
+
+        if (outcome.split && outcome.split.length > 1) {
+          // 截断：父批保留为失败/已替代，子批继续；不把父批计入最终 failed。
+          const parentId = outcome.batchId;
+          const childKeys = outcome.split.map((child) => child.batchKey);
+          if (parentId) {
+            this.deps.db.run('UPDATE llm_batches SET superseded_by = ? WHERE id = ?', [
+              childKeys.join(','),
+              parentId,
+            ]);
+          }
+          queue.unshift(...outcome.split.reverse());
+          completed += 1;
+          continue;
+        }
+
+        if (outcome.failed) failed += 1;
+        if (outcome.cached) cached += 1;
+        if (outcome.unsupportedFormat) unsupportedFormats += 1;
+        if (outcome.attempt) lastAttemptRef.value = outcome.attempt;
+        completed += 1;
+        onProgress?.({
+          phase: 'llm_batch',
+          progress: Math.min(1, completed / Math.max(1, total)),
+          message: `batch ${batch.batchKey} 完成（${completed}/${total} 批），已花 ${symbol}${this.currentRoundSpend(runId).toFixed(3)}`,
+        });
       }
-      onProgress?.({
-        phase: 'llm_batch',
-        progress: fraction,
-        message: `batch ${batch.batchKey} 完成（${index + 1}/${prepared.length} 批），已花 ${symbol}${spent.toFixed(3)}`,
-      });
-    }
+    };
+
+    const workers = Math.max(1, Math.min(config.concurrency, prepared.length));
+    await Promise.all(Array.from({ length: workers }, () => worker()));
 
     this.setRunStatus(runId, 'generated');
     const rates = this.rates(config);
     return {
-      batches: prepared.length,
+      batches: total,
       failed,
       skippedBudget,
       cached,
-      apiStyle: lastAttempt?.apiStyle ?? 'none',
-      formatMode: lastAttempt?.formatMode ?? 'none',
+      apiStyle: lastAttemptRef.value?.apiStyle ?? 'none',
+      formatMode: lastAttemptRef.value?.formatMode ?? 'none',
       tokens: {
         input: totals.input,
         output: totals.output,
@@ -411,9 +410,205 @@ export class LlmGenerationService {
       usd: config.priced ? roundUsd(totals.cost) : null,
       currency: costCurrency ?? rates?.currency ?? (config.pricingMode === 'custom' ? config.currency : null),
       priced: config.priced,
-      budgetExceeded,
+      pricingStatus: config.pricingStatus,
+      unknownBatches: config.priced ? 0 : total,
+      budgetExceeded: budgetExhausted,
       unsupportedFormats,
     };
+  }
+
+  private async executePreparedBatch(
+    runId: string,
+    batch: PreparedBatch,
+    config: LlmRuntimeConfig,
+    capabilities: DbCapabilityStore,
+    regenerate: boolean,
+    onProgress?: (update: { phase: string; progress: number; message: string }) => void,
+  ): Promise<{
+    batchId: string | null;
+    failed: boolean;
+    cached: boolean;
+    unsupportedFormat: boolean;
+    attempt: LlmFormatAttempt | null;
+    usage: { input: number; output: number; cacheHit: number; cacheMiss: number; cost: number | null; currency: string | null } | null;
+    budgetDenied: boolean;
+    split?: PreparedBatch[];
+  }> {
+    const cacheHit = regenerate ? null : this.lookupCache(batch, config);
+    const estimate = cacheHit ? null : this.estimateBatchCost(batch.input, config);
+    const reserved = this.createBatchRowForBudget(runId, batch, config, estimate);
+    if (!reserved.row) {
+      return {
+        batchId: null,
+        failed: false,
+        cached: false,
+        unsupportedFormat: false,
+        attempt: null,
+        usage: null,
+        budgetDenied: true,
+      };
+    }
+    const row = reserved.row;
+    onProgress?.({
+      phase: 'llm_batch',
+      progress: 0,
+      message: `batch ${batch.batchKey} 开始`,
+    });
+
+    if (cacheHit) {
+      this.applyBatchResult(runId, batch, row.id, cacheHit.suggestions, {
+        cached: true,
+        attempt: cacheHit.attempt,
+        usage: {
+          inputTokens: cacheHit.inputTokens,
+          outputTokens: cacheHit.outputTokens,
+          cacheHitTokens: cacheHit.cacheHitTokens,
+          cacheMissTokens: cacheHit.cacheMissTokens,
+          usd: 0,
+          currency: cacheHit.currency ?? this.rates(config)?.currency ?? config.currency,
+          pricingStatus: config.pricingStatus,
+          tokenSource: 'usage',
+        },
+        request: { cacheKey: cacheHit.attempt },
+        response: { suggestions: cacheHit.suggestions, warnings: cacheHit.warnings, cached: true },
+      });
+      return {
+        batchId: row.id,
+        failed: false,
+        cached: true,
+        unsupportedFormat: false,
+        attempt: cacheHit.attempt,
+        usage: {
+          input: cacheHit.inputTokens ?? 0,
+          output: cacheHit.outputTokens ?? 0,
+          cacheHit: cacheHit.cacheHitTokens ?? 0,
+          cacheMiss: cacheHit.cacheMissTokens ?? 0,
+          cost: 0,
+          currency: cacheHit.currency ?? null,
+        },
+        budgetDenied: false,
+      };
+    }
+
+    const provider =
+      this.deps.generateProvider?.(config, capabilities) ??
+      this.createProvider(config, capabilities, () => row.id);
+
+    try {
+      this.setBatchRunning(row.id);
+      const result = await provider.generate(batch.input, new AbortController().signal);
+      const attempt = { apiStyle: result.apiStyle, formatMode: result.formatMode };
+      const allowed = new Map<string, Set<string>>();
+      for (const entry of batch.input.entries) {
+        allowed.set(entry.key, new Set(entry.evidence.map((ref) => ref.key)));
+      }
+      const normalized = normalizeBatchResult(batch.input, result.suggestions, allowed);
+      this.applyBatchResult(runId, batch, row.id, normalized.suggestions, {
+        cached: false,
+        attempt,
+        usage: {
+          inputTokens: result.usage.inputTokens,
+          outputTokens: result.usage.outputTokens,
+          cacheHitTokens: result.usage.cacheHitTokens,
+          cacheMissTokens: result.usage.cacheMissTokens,
+          usd: result.usage.usd,
+          currency: result.usage.currency,
+          pricingStatus: result.usage.pricingStatus,
+          tokenSource: result.usage.tokenSource,
+        },
+        request: result.requestBody ?? batch.input,
+        response: { suggestions: normalized.suggestions, warnings: normalized.warnings },
+      });
+      const usage = this.refreshBatchUsage(row.id);
+      this.storeCache(batch, config, attempt, result, normalized);
+      return {
+        batchId: row.id,
+        failed: false,
+        cached: false,
+        unsupportedFormat: false,
+        attempt,
+        usage,
+        budgetDenied: false,
+      };
+    } catch (error) {
+      const appError = toAppError(error);
+      this.failBatch(row.id, appError);
+      const usage = this.refreshBatchUsage(row.id);
+      if (appError.code === 'LLM_OUTPUT_TRUNCATED' && batch.input.entries.length > 1) {
+        const split = this.splitPreparedBatch(batch, config);
+        if (split.length > 1) {
+          return {
+            batchId: row.id,
+            failed: false,
+            cached: false,
+            unsupportedFormat: false,
+            attempt: null,
+            usage,
+            budgetDenied: false,
+            split,
+          };
+        }
+      }
+      return {
+        batchId: row.id,
+        failed: true,
+        cached: false,
+        unsupportedFormat: appError.code === 'LLM_FORMAT_UNSUPPORTED',
+        attempt: null,
+        usage,
+        budgetDenied: false,
+      };
+    }
+  }
+
+  private splitPreparedBatch(batch: PreparedBatch, config: LlmRuntimeConfig): PreparedBatch[] {
+    const depth = batch.splitDepth ?? 0;
+    if (depth >= MAX_BATCH_SPLIT_DEPTH) return [batch];
+    const entries = batch.input.entries;
+    if (entries.length <= 1) return [batch];
+    const middle = Math.ceil(entries.length / 2);
+    return [
+      this.childBatch(batch, entries.slice(0, middle), depth + 1, 1, config),
+      this.childBatch(batch, entries.slice(middle), depth + 1, 2, config),
+    ];
+  }
+
+  private childBatch(
+    batch: PreparedBatch,
+    entries: LlmBatchEntry[],
+    depth: number,
+    suffix: number,
+    config: LlmRuntimeConfig,
+  ): PreparedBatch {
+    const batchKey = `${batch.batchKey}.${suffix}`;
+    const input: LlmBatchInput = {
+      ...batch.input,
+      batchId: batchKey,
+      entries,
+      maxOutputTokens: requestMaxTokens(entries.length, config.maxTokens, config.reasoningEffort),
+    };
+    const cacheKeys = new Map(
+      attemptsForProfile(input.formatProfile).map((attempt) => [
+        `${attempt.apiStyle}/${attempt.formatMode}`,
+        cacheKeyFor(input, attempt),
+      ]),
+    );
+    return { batchKey, input, cacheKeys, splitDepth: depth };
+  }
+
+  private createBatchRowForBudget(
+    runId: string,
+    batch: PreparedBatch,
+    config: LlmRuntimeConfig,
+    estimate: number | null,
+  ): { row: BatchRow | null } {
+    return this.deps.db.transaction(() => {
+      if (estimate !== null && config.roundBudgetUsd > 0) {
+        const spent = this.currentRoundSpend(runId);
+        if (spent + estimate > config.roundBudgetUsd) return { row: null };
+      }
+      return { row: this.createBatchRow(runId, batch, config, estimate ?? 0) };
+    });
   }
 
   /** 只重跑本轮所有失败批次；后台任务用。 */
@@ -423,35 +618,49 @@ export class LlmGenerationService {
     onProgress?: (update: { phase: string; progress: number; message: string }) => void,
   ): Promise<{ attempted: number; succeeded: number; failed: number }> {
     const rows = this.deps.db.all<{ id: string; batch_key: string }>(
-      "SELECT id, batch_key FROM llm_batches WHERE run_id = ? AND status = 'failed' ORDER BY created_at",
+      "SELECT id, batch_key FROM llm_batches WHERE run_id = ? AND status = 'failed' AND superseded_by IS NULL ORDER BY created_at",
       [runId],
     );
+    const config = readLlmConfig(this.deps.db);
+    const queue = [...rows];
     let succeeded = 0;
     let failed = 0;
-    for (let index = 0; index < rows.length; index += 1) {
-      const row = rows[index]!;
-      onProgress?.({
-        phase: 'llm_batch',
-        progress: (index + 1) / Math.max(1, rows.length),
-        message: `重跑失败批 ${row.batch_key}（${index + 1}/${rows.length}）`,
-      });
-      const result = await this.retryBatch(runId, row.id, options);
-      if (result.failed) failed += 1;
-      else succeeded += 1;
-    }
+    let completed = 0;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const row = queue.shift();
+        if (!row) return;
+        onProgress?.({
+          phase: 'llm_batch',
+          progress: Math.min(1, completed / Math.max(1, rows.length)),
+          message: `重跑失败批 ${row.batch_key}（${queue.length + 1} 待跑）`,
+        });
+        const result = await this.retryBatch(runId, row.id, options);
+        completed += 1;
+        if (result.failed) failed += 1;
+        else succeeded += 1;
+        onProgress?.({
+          phase: 'llm_batch',
+          progress: Math.min(1, completed / Math.max(1, rows.length)),
+          message: `重跑失败批 ${row.batch_key} 完成（${completed}/${rows.length}）`,
+        });
+      }
+    };
+    const workers = Math.max(1, Math.min(config.concurrency, rows.length));
+    await Promise.all(Array.from({ length: workers }, () => worker()));
     return { attempted: rows.length, succeeded, failed };
   }
 
   private currentRoundSpend(runId: string): number {
     return (
       this.deps.db.get<{ usd: number | null }>(
-        'SELECT SUM(usd) AS usd FROM llm_batches WHERE run_id = ?',
+        'SELECT SUM(COALESCE(cost_amount, usd, 0) + COALESCE(reserved_usd, 0)) AS usd FROM llm_batches WHERE run_id = ?',
         [runId],
       )?.usd ?? 0
     );
   }
 
-  /** 重跑单批：从 llm_batches.request_json 恢复批次输入，成功后覆盖候选。 */
+  /** 重跑单批：按当前 batchSize/输出预算重切旧输入，旧行保留为已替代。 */
   async retryBatch(
     runId: string,
     batchId: string,
@@ -469,74 +678,85 @@ export class LlmGenerationService {
     ]);
     if (!row) throw new AppError(404, 'BATCH_NOT_FOUND', `批次不存在：${batchId}`);
     const stored = parseJsonColumn<{ input?: LlmBatchInput } | null>(row.request_json, null);
-    if (!stored?.input) {
+    if (!stored?.input?.entries?.length) {
       throw new AppError(409, 'BATCH_NOT_FOUND', '该批次没有可复用的输入，请重新生成', {
         batchId,
       });
     }
-    const batch: PreparedBatch = {
-      batchKey: row.batch_key,
-      input: stored!.input,
-      cacheKeys: new Map(
-        attemptsForProfile(stored!.input!.formatProfile).map((attempt) => [
-          `${attempt.apiStyle}/${attempt.formatMode}`,
-          cacheKeyFor(stored!.input!, attempt),
-        ]),
-      ),
-    };
+
+    const chunks = chunkForPolicy(stored.input.entries, config.batchSize, config);
+    const prepared: PreparedBatch[] = chunks.map((entries, index) => {
+      const batchKey = `${row.batch_key}.r${index + 1}`;
+      const input: LlmBatchInput = {
+        ...stored.input!,
+        batchId: batchKey,
+        maxOutputTokens: requestMaxTokens(entries.length, config.maxTokens, config.reasoningEffort),
+        entries,
+      };
+      return {
+        batchKey,
+        input,
+        cacheKeys: new Map(
+          attemptsForProfile(input.formatProfile).map((attempt) => [
+            `${attempt.apiStyle}/${attempt.formatMode}`,
+            cacheKeyFor(input, attempt),
+          ]),
+        ),
+      };
+    });
+
     const capabilities = new DbCapabilityStore(db);
-    const provider =
-      this.deps.generateProvider?.(config, capabilities) ??
-      this.createProvider(config, capabilities, () => row.id);
-
-    this.setBatchRunning(row.id);
-    const cacheHit = options.regenerate ? null : this.lookupCache(batch, config);
-    if (cacheHit) {
-      this.applyBatchResult(runId, batch, row.id, cacheHit.suggestions, {
-        cached: true,
-        attempt: cacheHit.attempt,
-        usage: {
-          inputTokens: cacheHit.inputTokens,
-          outputTokens: cacheHit.outputTokens,
-          cacheHitTokens: cacheHit.cacheHitTokens,
-          cacheMissTokens: cacheHit.cacheMissTokens,
-          usd: 0,
-          currency: cacheHit.currency ?? this.rates(config)?.currency ?? config.currency,
-        },
-        request: { cacheKey: cacheHit.attempt },
-        response: { suggestions: cacheHit.suggestions, warnings: cacheHit.warnings, cached: true },
-      });
-      onProgress?.({ phase: 'llm_batch', progress: 1, message: `batch ${batch.batchKey} 命中缓存` });
-      return { batch: this.getBatchDto(row.id), failed: false };
-    }
-
-    try {
-      const result = await provider.generate(batch.input, new AbortController().signal);
-      const allowed = new Map<string, Set<string>>();
-      for (const entry of batch.input.entries) {
-        allowed.set(entry.key, new Set(entry.evidence.map((ref) => ref.key)));
+    const queue = [...prepared];
+    const children: string[] = [];
+    let failed = false;
+    let firstBatch: LlmBatchDto | null = null;
+    while (queue.length > 0) {
+      const batch = queue.shift()!;
+      const outcome = await this.executePreparedBatch(
+        runId,
+        batch,
+        config,
+        capabilities,
+        options.regenerate,
+        onProgress,
+      );
+      if (outcome.batchId) {
+        children.push(outcome.batchId);
+        db.run('UPDATE llm_batches SET retry_of = ? WHERE id = ?', [row.id, outcome.batchId]);
+        if (!firstBatch) firstBatch = this.getBatchDto(outcome.batchId);
       }
-      const normalized = normalizeBatchResult(batch.input, result.suggestions, allowed);
-      this.applyBatchResult(runId, batch, row.id, normalized.suggestions, {
-        cached: false,
-        attempt: { apiStyle: result.apiStyle, formatMode: result.formatMode },
-        usage: result.usage,
-        request: result.requestBody ?? batch.input,
-        response: { suggestions: normalized.suggestions, warnings: normalized.warnings },
-      });
-      this.refreshBatchUsage(row.id);
-      this.storeCache(batch, config, { apiStyle: result.apiStyle, formatMode: result.formatMode }, result, normalized);
-      onProgress?.({ phase: 'llm_batch', progress: 1, message: `batch ${batch.batchKey} 已重跑` });
-      return { batch: this.getBatchDto(row.id), failed: false };
-    } catch (error) {
-      this.failBatch(row.id, toAppError(error));
-      this.refreshBatchUsage(row.id);
-      return { batch: this.getBatchDto(row.id), failed: true };
+      if (outcome.budgetDenied) {
+        this.skipBatchForBudget(runId, batch);
+        failed = true;
+        continue;
+      }
+      if (outcome.split && outcome.split.length > 1) {
+        if (outcome.batchId) {
+          db.run('UPDATE llm_batches SET superseded_by = ? WHERE id = ?', [
+            outcome.split.map((child) => child.batchKey).join(','),
+            outcome.batchId,
+          ]);
+        }
+        queue.unshift(...outcome.split.reverse());
+        continue;
+      }
+      if (outcome.failed) failed = true;
     }
+
+    db.run(
+      `UPDATE llm_batches SET superseded_by = ?, finished_at = COALESCE(finished_at, ?)
+       WHERE id = ?`,
+      [children.join(',') || null, nowIso(), row.id],
+    );
+    return {
+      batch: firstBatch ?? this.getBatchDto(row.id),
+      failed,
+    };
   }
 
   listBatches(runId: string, limit = 200): {
     items: LlmBatchDto[];
+    total: number;
     summary: {
       batches: number;
       succeeded: number;
@@ -550,6 +770,8 @@ export class LlmGenerationService {
       usd: number | null;
       currency: string | null;
       priced: boolean;
+      pricingStatus: PricingStatus;
+      unknownBatches: number;
     };
   } {
     const config = readLlmConfig(this.deps.db);
@@ -558,23 +780,29 @@ export class LlmGenerationService {
       [runId, limit],
     );
     const items = rows.map(toBatchDto);
-    const withCost = items.filter((item) => item.usd !== null);
-    const currency = withCost.find((item) => item.currency !== null)?.currency ?? null;
+    const visible = items.filter((item) => !item.supersededBy);
+    const withCost = visible.filter((item) => item.costAmount !== null);
+    const currency = withCost.find((item) => item.costCurrency !== null)?.costCurrency ?? null;
+    const unknownBatches = visible.filter(
+      (item) => item.pricingStatus === 'unknown' || item.pricingStatus === 'legacy_unknown',
+    ).length;
     const summary = {
-      batches: items.length,
-      succeeded: items.filter((item) => item.status === 'succeeded').length,
-      failed: items.filter((item) => item.status === 'failed').length,
-      skippedBudget: items.filter((item) => item.status === 'skipped_budget').length,
-      cached: items.filter((item) => item.cached).length,
-      inputTokens: items.reduce((sum, item) => sum + (item.inputTokens ?? 0), 0),
-      outputTokens: items.reduce((sum, item) => sum + (item.outputTokens ?? 0), 0),
-      cacheHitTokens: items.reduce((sum, item) => sum + (item.cacheHitTokens ?? 0), 0),
-      cacheMissTokens: items.reduce((sum, item) => sum + (item.cacheMissTokens ?? 0), 0),
-      usd: withCost.length > 0 ? withCost.reduce((sum, item) => sum + (item.usd ?? 0), 0) : null,
+      batches: visible.length,
+      succeeded: visible.filter((item) => item.status === 'succeeded').length,
+      failed: visible.filter((item) => item.status === 'failed').length,
+      skippedBudget: visible.filter((item) => item.status === 'skipped_budget').length,
+      cached: visible.filter((item) => item.cached).length,
+      inputTokens: visible.reduce((sum, item) => sum + (item.inputTokens ?? 0), 0),
+      outputTokens: visible.reduce((sum, item) => sum + (item.outputTokens ?? 0), 0),
+      cacheHitTokens: visible.reduce((sum, item) => sum + (item.cacheHitTokens ?? 0), 0),
+      cacheMissTokens: visible.reduce((sum, item) => sum + (item.cacheMissTokens ?? 0), 0),
+      usd: withCost.length > 0 ? withCost.reduce((sum, item) => sum + (item.costAmount ?? 0), 0) : null,
       currency,
       priced: config.priced,
+      pricingStatus: config.pricingStatus,
+      unknownBatches,
     };
-    return { items, summary };
+    return { items, total: items.length, summary };
   }
 
   getBatchDto(batchId: string): LlmBatchDto {
@@ -643,7 +871,7 @@ export class LlmGenerationService {
         };
       });
 
-      const chunks = splitByPromptSize(entries);
+      const chunks = chunkForPolicy(entries, batchSize, config);
       let index = 0;
       for (const chunk of chunks) {
         const termIds = new Set<string>();
@@ -669,6 +897,7 @@ export class LlmGenerationService {
           formatProfile: config.formatProfile,
           entries: chunk,
           terms,
+          maxOutputTokens: requestMaxTokens(chunk.length, config.maxTokens, config.reasoningEffort),
         };
         const cacheKeys = new Map(
           attemptsForProfile(config.formatProfile).map((attempt) => [
@@ -682,7 +911,12 @@ export class LlmGenerationService {
     return prepared;
   }
 
-  private createBatchRow(runId: string, batch: PreparedBatch, config: LlmRuntimeConfig): BatchRow {
+  private createBatchRow(
+    runId: string,
+    batch: PreparedBatch,
+    config: LlmRuntimeConfig,
+    reservedUsd = 0,
+  ): BatchRow {
     const id = newId();
     const now = nowIso();
     const firstAttempt = attemptsForProfile(config.formatProfile)[0] ?? {
@@ -692,8 +926,9 @@ export class LlmGenerationService {
     this.deps.db.run(
       `INSERT INTO llm_batches (
          id, run_id, batch_key, status, model, prompt_version, glossary_hash,
-         api_style, format_mode, entry_count, cached, request_json, created_at
-       ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+         api_style, format_mode, entry_count, cached, request_json, created_at,
+         pricing_status, token_source, retry_of, reserved_usd
+       ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         runId,
@@ -706,6 +941,10 @@ export class LlmGenerationService {
         batch.input.entries.length,
         JSON.stringify({ input: batch.input }),
         now,
+        config.pricingStatus,
+        null,
+        null,
+        reservedUsd,
       ],
     );
     return this.deps.db.get<BatchRow>('SELECT * FROM llm_batches WHERE id = ?', [id])!;
@@ -717,8 +956,8 @@ export class LlmGenerationService {
       `INSERT INTO llm_batches (
          id, run_id, batch_key, status, model, prompt_version, glossary_hash,
          api_style, format_mode, entry_count, cached, request_json, created_at, finished_at,
-         error_json
-       ) VALUES (?, ?, ?, 'skipped_budget', ?, ?, ?, 'chat', 'json_object', ?, 0, ?, ?, ?, ?)`,
+         error_json, pricing_status, token_source, reserved_usd
+       ) VALUES (?, ?, ?, 'skipped_budget', ?, ?, ?, 'chat', 'json_object', ?, 0, ?, ?, ?, ?, ?, ?, 0)`,
       [
         newId(),
         runId,
@@ -731,6 +970,8 @@ export class LlmGenerationService {
         now,
         now,
         JSON.stringify({ code: 'LLM_BUDGET_EXCEEDED', message: '本轮预算已用尽，批次跳过' }),
+        'unknown',
+        'legacy',
       ],
     );
   }
@@ -841,6 +1082,8 @@ export class LlmGenerationService {
         cacheMissTokens: number | null;
         usd: number | null;
         currency: string | null;
+        pricingStatus?: PricingStatus;
+        tokenSource?: TokenSource;
       };
       request: unknown;
       response: unknown;
@@ -894,9 +1137,14 @@ export class LlmGenerationService {
            cache_miss_tokens = ?,
            usd = ?,
            currency = ?,
+           cost_amount = ?,
+           cost_currency = ?,
+           pricing_status = ?,
+           token_source = ?,
            request_json = ?,
            response_json = ?,
            error_json = NULL,
+           reserved_usd = 0,
            finished_at = ?
          WHERE id = ?`,
         [
@@ -909,6 +1157,10 @@ export class LlmGenerationService {
           meta.usage.cacheMissTokens,
           meta.usage.usd,
           meta.usage.currency,
+          meta.usage.usd,
+          meta.usage.currency,
+          meta.usage.pricingStatus ?? 'unknown',
+          meta.usage.tokenSource ?? 'usage',
           JSON.stringify({ input: batch.input, request: meta.request }),
           JSON.stringify(meta.response),
           now,
@@ -924,6 +1176,7 @@ export class LlmGenerationService {
       `UPDATE llm_batches SET
          status = 'failed',
          error_json = ?,
+         reserved_usd = 0,
          finished_at = ?
        WHERE id = ?`,
       [
@@ -942,7 +1195,7 @@ export class LlmGenerationService {
         outputPerM: config.usdPerMOutput,
       });
     }
-    return autoPriceFor(config.model);
+    return autoPriceFor(config.model, new Date(), config.baseUrl);
   }
 
   private estimateBatchCost(input: LlmBatchInput, config: LlmRuntimeConfig): number | null {
@@ -951,7 +1204,9 @@ export class LlmGenerationService {
     const messages = buildMessages(input, { schemaStrict: true });
     const inputTokens = Math.max(1, Math.ceil((messages.system.length + messages.user.length) / 4));
     const cost =
-      (inputTokens * rates.cacheMissPerM + config.maxTokens * rates.outputPerM) / 1_000_000;
+      (inputTokens * rates.cacheMissPerM +
+        (input.maxOutputTokens ?? config.maxTokens) * rates.outputPerM) /
+      1_000_000;
     return roundUsd(cost);
   }
 
@@ -967,7 +1222,7 @@ export class LlmGenerationService {
       temperature: config.temperature,
       maxTokens: config.maxTokens,
       formatProfile: config.formatProfile,
-      thinking: config.thinking,
+      reasoningEffort: config.reasoningEffort,
       pricing: {
         mode: config.pricingMode,
         currency: config.currency,
@@ -997,8 +1252,9 @@ export class LlmGenerationService {
         `INSERT INTO llm_attempts (
            id, batch_id, attempt_no, api_style, format_mode, status, http_status, model,
            request_json, response_text, error_json, input_tokens, output_tokens,
-           cache_hit_tokens, cache_miss_tokens, cost, currency, started_at, finished_at, duration_ms
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           cache_hit_tokens, cache_miss_tokens, cost, currency, pricing_status, token_source,
+           finish_reason, incomplete_reason, started_at, finished_at, duration_ms
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           newId(),
           batchId,
@@ -1017,6 +1273,10 @@ export class LlmGenerationService {
           attempt.cacheMissTokens,
           attempt.cost,
           attempt.currency,
+          attempt.pricingStatus,
+          attempt.tokenSource,
+          attempt.finishReason,
+          attempt.incompleteReason,
           attempt.startedAt,
           attempt.finishedAt,
           attempt.durationMs,
@@ -1030,7 +1290,11 @@ export class LlmGenerationService {
              cache_hit_tokens = COALESCE(cache_hit_tokens, 0) + ?,
              cache_miss_tokens = COALESCE(cache_miss_tokens, 0) + ?,
              usd = CASE WHEN ? IS NULL THEN usd ELSE COALESCE(usd, 0) + ? END,
-             currency = COALESCE(?, currency)
+             cost_amount = CASE WHEN ? IS NULL THEN cost_amount ELSE COALESCE(cost_amount, 0) + ? END,
+             currency = COALESCE(?, currency),
+             cost_currency = COALESCE(?, cost_currency),
+             pricing_status = CASE WHEN ? = 'unknown' THEN 'unknown' ELSE COALESCE(?, pricing_status) END,
+             token_source = ?
            WHERE id = ?`,
           [
             attempt.inputTokens,
@@ -1039,7 +1303,13 @@ export class LlmGenerationService {
             attempt.cacheMissTokens ?? 0,
             attempt.cost,
             attempt.cost,
+            attempt.cost,
+            attempt.cost,
             attempt.currency,
+            attempt.currency,
+            attempt.pricingStatus,
+            attempt.pricingStatus,
+            attempt.tokenSource,
             batchId,
           ],
         );
@@ -1107,15 +1377,24 @@ export class LlmGenerationService {
   } {
     const usage = this.batchUsage(batchId);
     const empty = usage.input === 0 && usage.cacheHit === 0 && usage.cacheMiss === 0 && usage.output === 0;
-    const last = this.deps.db.get<{ api_style: 'chat' | 'responses'; format_mode: LlmFormatMode }>(
-      'SELECT api_style, format_mode FROM llm_attempts WHERE batch_id = ? ORDER BY attempt_no DESC LIMIT 1',
+    const last = this.deps.db.get<{
+      api_style: 'chat' | 'responses';
+      format_mode: LlmFormatMode;
+      pricing_status: PricingStatus;
+      token_source: TokenSource | null;
+    }>(
+      `SELECT api_style, format_mode, pricing_status, token_source
+       FROM llm_attempts WHERE batch_id = ? ORDER BY attempt_no DESC LIMIT 1`,
       [batchId],
     );
     this.deps.db.run(
       `UPDATE llm_batches SET
          input_tokens = ?, output_tokens = ?, cache_hit_tokens = ?, cache_miss_tokens = ?,
-         usd = ?, currency = ?,
-         api_style = COALESCE(?, api_style), format_mode = COALESCE(?, format_mode)
+         usd = ?, currency = ?, cost_amount = ?, cost_currency = ?,
+         pricing_status = COALESCE(?, pricing_status),
+         token_source = COALESCE(?, token_source),
+         api_style = COALESCE(?, api_style), format_mode = COALESCE(?, format_mode),
+         reserved_usd = 0
        WHERE id = ?`,
       [
         empty ? null : usage.input,
@@ -1124,6 +1403,10 @@ export class LlmGenerationService {
         empty ? null : usage.cacheMiss,
         usage.cost,
         usage.currency,
+        usage.cost,
+        usage.currency,
+        last?.pricing_status ?? null,
+        last?.token_source ?? null,
         last?.api_style ?? null,
         last?.format_mode ?? null,
         batchId,
@@ -1163,6 +1446,10 @@ export class LlmGenerationService {
         cache_miss_tokens: number | null;
         cost: number | null;
         currency: string | null;
+        pricing_status: PricingStatus;
+        token_source: TokenSource | null;
+        finish_reason: string | null;
+        incomplete_reason: string | null;
         started_at: string;
         finished_at: string;
         duration_ms: number;
@@ -1188,6 +1475,12 @@ export class LlmGenerationService {
         cacheMissTokens: row.cache_miss_tokens,
         cost: row.cost,
         currency: row.currency,
+        pricingStatus: row.pricing_status ?? 'legacy_unknown',
+        tokenSource: row.token_source ?? 'legacy',
+        finishReason: row.finish_reason,
+        incompleteReason: row.incomplete_reason,
+        truncated:
+          row.finish_reason === 'length' || row.incomplete_reason === 'max_output_tokens',
         startedAt: row.started_at,
         finishedAt: row.finished_at,
         durationMs: row.duration_ms,
@@ -1203,13 +1496,39 @@ export class LlmGenerationService {
   }
 }
 
-function splitByPromptSize(entries: LlmBatchEntry[]): LlmBatchEntry[][] {
-  const probe = JSON.stringify({ entries });
-  if (probe.length <= MAX_PROMPT_CHARS || entries.length <= 1) return [entries];
+function chunkBySize(entries: LlmBatchEntry[], batchSize: number): LlmBatchEntry[][] {
+  const chunks: LlmBatchEntry[][] = [];
+  for (let index = 0; index < entries.length; index += batchSize) {
+    chunks.push(entries.slice(index, index + batchSize));
+  }
+  return chunks;
+}
+
+function chunkForPolicy(
+  entries: LlmBatchEntry[],
+  batchSize: number,
+  config: LlmRuntimeConfig,
+): LlmBatchEntry[][] {
+  return chunkBySize(entries, batchSize).flatMap((chunk) =>
+    splitForBudget(chunk, config.reasoningEffort, 0),
+  );
+}
+
+function splitForBudget(
+  entries: LlmBatchEntry[],
+  reasoning: ReasoningEffort,
+  depth: number,
+): LlmBatchEntry[][] {
+  if (entries.length <= 1) return [entries];
+  const rawRequired = entries.length * OUTPUT_TOKENS_PER_ENTRY + reasoningReserve(reasoning);
+  const promptChars = JSON.stringify({ entries }).length;
+  const overLimit = rawRequired > MAX_REQUEST_OUTPUT_TOKENS;
+  if (!overLimit && promptChars <= MAX_PROMPT_CHARS) return [entries];
+  if (depth >= MAX_BATCH_SPLIT_DEPTH) return [entries];
   const middle = Math.ceil(entries.length / 2);
   return [
-    ...splitByPromptSize(entries.slice(0, middle)),
-    ...splitByPromptSize(entries.slice(middle)),
+    ...splitForBudget(entries.slice(0, middle), reasoning, depth + 1),
+    ...splitForBudget(entries.slice(middle), reasoning, depth + 1),
   ];
 }
 

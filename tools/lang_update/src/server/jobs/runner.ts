@@ -107,6 +107,14 @@ export class JobRunner {
        WHERE status IN ('fetching','diffing','generating','validating')`,
       [error, now],
     );
+    // 并发预算预占在进程崩溃时必须释放；卡在 running/queued 的 LLM 批次也标失败，
+    // 否则下次重跑会把旧预占算进本轮预算。
+    this.db.run(
+      `UPDATE llm_batches SET status = 'failed', error_json = ?, reserved_usd = 0,
+         finished_at = COALESCE(finished_at, ?)
+       WHERE status IN ('queued','running')`,
+      [error, now],
+    );
     return jobs.changes;
   }
 

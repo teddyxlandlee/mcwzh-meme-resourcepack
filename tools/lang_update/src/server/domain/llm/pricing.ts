@@ -1,5 +1,7 @@
 /** DeepSeek 官方峰谷价与 token 成本计算。价格来源：https://api-docs.deepseek.com/zh-cn/quick_start/pricing/ */
 
+import type { PricingStatus } from '../../../shared/domain';
+
 export type Currency = 'CNY' | 'USD';
 export type PricePeriod = 'peak' | 'off_peak';
 
@@ -10,6 +12,7 @@ export interface PriceRates {
   cacheMissPerM: number;
   outputPerM: number;
   source: 'auto' | 'custom';
+  pricingStatus: PricingStatus;
   label: string;
 }
 
@@ -45,8 +48,31 @@ const DEEPSEEK_SHEETS: Record<string, ModelSheet> = {
   },
 };
 
+/** 价目表随代码发布；UI 用这个日期说明“不是实时价格”。 */
+export const DEEPSEEK_CATALOG_UPDATED_AT = '2026-12-07';
+
 export function normalizeModel(model: string): string {
   return model.trim().toLowerCase();
+}
+
+/**
+ * 只有官方 OpenAI 兼容端点才允许自动套官方价：
+ * https://api.deepseek.com、https://api.deepseek.com/、https://api.deepseek.com/v1。
+ * 第三方中转即使模型同名也不自动计价。
+ */
+export function isOfficialDeepSeekEndpoint(baseUrl: string | null | undefined): boolean {
+  if (!baseUrl) return false;
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:') return false;
+  if (url.hostname.toLowerCase() !== 'api.deepseek.com') return false;
+  if (url.username !== '' || url.password !== '' || url.port !== '') return false;
+  const path = url.pathname.replace(/\/+$/, '');
+  return path === '' || path === '/v1';
 }
 
 /** 官方口径：北京时间周一至周五 09:00–12:00、14:00–18:00 为高峰；法定节假日例外暂未内置。 */
@@ -67,7 +93,16 @@ export function isPeakTime(at: Date = new Date()): boolean {
   return morning || afternoon;
 }
 
-export function autoPriceFor(model: string, at: Date = new Date()): PriceRates | null {
+/**
+ * `baseUrl` 省略时保留旧调用方的行为；M2.1 的实际调用必须传 baseUrl，
+ * 否则第三方中转会被误套官方价。
+ */
+export function autoPriceFor(
+  model: string,
+  at: Date = new Date(),
+  baseUrl?: string,
+): PriceRates | null {
+  if (baseUrl !== undefined && !isOfficialDeepSeekEndpoint(baseUrl)) return null;
   const key = normalizeModel(model);
   const sheet = DEEPSEEK_SHEETS[key];
   if (!sheet) return null;
@@ -80,6 +115,7 @@ export function autoPriceFor(model: string, at: Date = new Date()): PriceRates |
     cacheMissPerM: rates.cacheMiss,
     outputPerM: rates.output,
     source: 'auto',
+    pricingStatus: 'official_estimate',
     label: `${key} · ${period === 'peak' ? '高峰' : '空闲'}价`,
   };
 }
@@ -98,8 +134,13 @@ export function customPriceFor(input: {
     cacheMissPerM: input.cacheMissPerM,
     outputPerM: input.outputPerM,
     source: 'custom',
-    label: '自定义单价',
+    pricingStatus: 'custom_estimate',
+    label: '自定义单价（估算）',
   };
+}
+
+export function pricingStatusFor(rates: PriceRates | null): PricingStatus {
+  return rates?.pricingStatus ?? 'unknown';
 }
 
 export function computeUsageCost(usage: TokenUsage, rates: PriceRates | null): number | null {
@@ -119,6 +160,6 @@ export function currencySymbol(currency: Currency | null | undefined): string {
 }
 
 export function money(value: number | null | undefined, currency: Currency | null | undefined): string {
-  if (value === null || value === undefined) return '未计价';
-  return `${currencySymbol(currency)}${value.toFixed(4)}`;
+  if (value === null || value === undefined) return '消费未知';
+  return `估算 ${currencySymbol(currency)}${value.toFixed(4)}`;
 }

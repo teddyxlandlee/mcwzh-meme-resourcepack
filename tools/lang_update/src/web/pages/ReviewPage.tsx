@@ -9,7 +9,7 @@ import type {
   ReviewEntryDto,
   RunDetailDto,
 } from '../../shared/domain';
-import { formatMoney } from '../../shared/money';
+import { formatCount, formatDateTime, formatMoney } from '../../shared/money';
 import { apiGet, apiPost, errorText } from '../api/client';
 import { AttemptDrawer } from '../components/AttemptDrawer';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -22,6 +22,11 @@ import { useApi } from '../hooks/useApi';
 import { useJobStream } from '../hooks/useJobStream';
 
 const PAGE_SIZE = 50;
+
+function batchErrorText(error: { code: string; message: string }): string {
+  if (error.code === 'LLM_OUTPUT_TRUNCATED') return `输出被截断：${error.message}`;
+  return `${error.code}：${error.message}`;
+}
 
 export function ReviewPage() {
   const { runId = '' } = useParams<{ runId: string }>();
@@ -178,6 +183,7 @@ export function ReviewPage() {
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const counts = entries.data?.counts;
   const batchSummary = batches.data?.summary;
+  const visibleBatches = (batches.data?.items ?? []).filter((batch) => !batch.supersededBy);
   const generateResult = stream.job?.result as GenerateResultDto | null;
 
   return (
@@ -261,7 +267,7 @@ export function ReviewPage() {
           </div>
         </div>
         <p className="hint">
-          按 key 顶层前缀分组、每批最多 40 条；可先限定某个类别试一批。没有配置模型时，纯人工评审不受影响。
+          按 key 顶层前缀分组，先按设置里的每批条目切，再按输出预算切；可先限定某个类别试一批。没有配置模型时，纯人工评审不受影响。
         </p>
         {stream.job && (
           <div className="job-panel">
@@ -287,9 +293,10 @@ export function ReviewPage() {
                   {generateResult.apiStyle}/{generateResult.formatMode}
                 </span>
                 <span className="chip">
-                  tokens {generateResult.tokens.input} in / {generateResult.tokens.output} out
+                  tokens {formatCount(generateResult.tokens.input)} in /{' '}
+                  {formatCount(generateResult.tokens.output)} out
                   {generateResult.tokens.cacheHit > 0
-                    ? `（缓存命中 ${generateResult.tokens.cacheHit}）`
+                    ? `（缓存命中 ${formatCount(generateResult.tokens.cacheHit)}）`
                     : ''}
                 </span>
                 <span className={generateResult.usd === null ? 'chip chip-warn' : 'chip'}>
@@ -307,12 +314,15 @@ export function ReviewPage() {
             <span className="chip">预算跳过 {batchSummary.skippedBudget}</span>
             <span className="chip">缓存 {batchSummary.cached}</span>
             <span className="chip">
-              tokens {batchSummary.inputTokens}/{batchSummary.outputTokens}
-              {batchSummary.cacheHitTokens > 0 ? `（缓存 ${batchSummary.cacheHitTokens}）` : ''}
+              tokens {formatCount(batchSummary.inputTokens)} in / {formatCount(batchSummary.outputTokens)} out
+              {batchSummary.cacheHitTokens > 0 ? `（缓存 ${formatCount(batchSummary.cacheHitTokens)}）` : ''}
             </span>
             <span className={batchSummary.usd === null ? 'chip chip-warn' : 'chip'}>
               {formatMoney(batchSummary.usd, batchSummary.currency)}
             </span>
+            {batchSummary.unknownBatches > 0 && (
+              <span className="chip chip-warn">{batchSummary.unknownBatches} 批消费未知</span>
+            )}
             {batchSummary.failed > 0 && (
               <button
                 type="button"
@@ -325,7 +335,7 @@ export function ReviewPage() {
             )}
           </div>
         )}
-        {(batches.data?.items.length ?? 0) > 0 && (
+        {visibleBatches.length > 0 && (
           <details className="diff-details">
             <summary>批次明细（失败批可单独重跑）</summary>
             <div className="table-wrap">
@@ -336,13 +346,16 @@ export function ReviewPage() {
                     <th>状态</th>
                     <th>条目</th>
                     <th>档位</th>
-                    <th>成本</th>
+                    <th>输入 tokens</th>
+                    <th>输出 tokens</th>
+                    <th>缓存命中</th>
+                    <th>费用（估算）</th>
                     <th>错误</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
-                  {batches.data?.items.map((batch) => (
+                  {visibleBatches.map((batch) => (
                     <tr key={batch.id}>
                       <td className="mono">{batch.batchKey}</td>
                       <td>
@@ -353,14 +366,21 @@ export function ReviewPage() {
                       <td className="mono small">
                         {batch.apiStyle}/{batch.formatMode}
                       </td>
+                      <td className="small">{formatCount(batch.inputTokens)}</td>
+                      <td className="small">{formatCount(batch.outputTokens)}</td>
+                      <td className="small">{formatCount(batch.cacheHitTokens)}</td>
                       <td className="small">
-                        {formatMoney(batch.usd, batch.currency)}
-                        <div className="muted">
-                          {batch.inputTokens ?? 0}/{batch.outputTokens ?? 0}
-                          {batch.cacheHitTokens ? `（缓存 ${batch.cacheHitTokens}）` : ''}
-                        </div>
+                        {formatMoney(batch.costAmount, batch.costCurrency)}
+                        {batch.pricingStatus === 'unknown' && <div className="muted">消费未知</div>}
                       </td>
-                      <td className="small">{batch.error ? `${batch.error.code}：${batch.error.message}` : '—'}</td>
+                      <td className="small">
+                        {batch.error ? batchErrorText(batch.error) : '—'}
+                        {batch.error && (batch.startedAt || batch.finishedAt) && (
+                          <div className="muted">
+                            {formatDateTime(batch.startedAt)} → {formatDateTime(batch.finishedAt)}
+                          </div>
+                        )}
+                      </td>
                       <td>
                         <div className="row gap-small">
                           <button

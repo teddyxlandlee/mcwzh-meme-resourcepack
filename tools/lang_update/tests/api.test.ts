@@ -581,6 +581,10 @@ describe('里程碑 2 API', () => {
     expect(settings.statusCode).toBe(200);
     expect(settings.json().llm.apiKeySet).toBe(false);
     expect(settings.json().llm.baseUrl).toBe('');
+    expect(settings.json().llm.reasoningEffort).toBe('off');
+    expect(settings.json().llm.officialEndpoint).toBe(false);
+    expect(settings.json().llm.concurrency).toBe(1);
+    expect(settings.json().llm.effectiveBatchSize).toBe(40);
     expect(settings.json().validation.maxChars).toBe(200);
     expect(settings.json().safeWords).toBeDefined();
     expect(settings.json().build.prerequisites.length).toBeGreaterThan(0);

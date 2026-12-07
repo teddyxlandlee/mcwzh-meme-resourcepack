@@ -620,11 +620,23 @@ export interface LlmCapabilityDto {
   responsesSchema: boolean;
   chatSchema: boolean;
   chatObject: boolean;
+  reasoningUnsupported: boolean;
   checkedAt: string;
   lastError: string | null;
   /** 已实际探测的档位；未探测的布尔位不代表“不支持”。 */
   tested: string[];
 }
+
+export type ReasoningEffort = 'off' | 'low' | 'high' | 'max';
+
+export type PricingStatus =
+  | 'official_estimate'
+  | 'custom_estimate'
+  | 'unknown'
+  | 'legacy_estimate'
+  | 'legacy_unknown';
+
+export type TokenSource = 'usage' | 'estimated' | 'legacy';
 
 export interface LlmAutoPricingDto {
   label: string;
@@ -643,14 +655,22 @@ export interface LlmSettingsDto {
   temperature: number;
   maxTokens: number;
   batchSize: number;
+  effectiveBatchSize: number;
+  outputTokensPerEntry: number;
+  concurrency: number;
   roundBudgetUsd: number;
   usdPerMInput: number;
   usdPerMOutput: number;
   pricingMode: 'auto' | 'custom';
   currency: 'CNY' | 'USD';
   autoPricing: LlmAutoPricingDto | null;
+  officialEndpoint: boolean;
+  pricingStatus: PricingStatus;
+  catalogUpdatedAt: string | null;
   promptVersion: string;
   formatProfile: 'auto' | 'responses' | 'chat' | 'object';
+  reasoningEffort: ReasoningEffort;
+  /** @deprecated M2.1 起使用 reasoningEffort；保留一个版本供旧前端/API 读取。 */
   thinking: 'auto' | 'enabled' | 'disabled';
   timeoutMs: number;
   networkRetries: number;
@@ -685,7 +705,13 @@ export interface LlmBatchDto {
   cacheMissTokens: number | null;
   usd: number | null;
   currency: string | null;
-  error: { code: string; message: string } | null;
+  costAmount: number | null;
+  costCurrency: string | null;
+  pricingStatus: PricingStatus;
+  tokenSource: TokenSource;
+  retryOf: string | null;
+  supersededBy: string | null;
+  error: { code: string; message: string; details?: unknown } | null;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -715,6 +741,11 @@ export interface LlmAttemptDto {
   cacheMissTokens: number | null;
   cost: number | null;
   currency: string | null;
+  pricingStatus: PricingStatus;
+  tokenSource: TokenSource;
+  finishReason: string | null;
+  incompleteReason: string | null;
+  truncated: boolean;
   startedAt: string;
   finishedAt: string;
   durationMs: number;
@@ -736,6 +767,8 @@ export interface LlmBatchesResponse {
     usd: number | null;
     currency: string | null;
     priced: boolean;
+    pricingStatus: PricingStatus;
+    unknownBatches: number;
   };
 }
 
@@ -750,6 +783,8 @@ export interface GenerateResultDto {
   usd: number | null;
   currency: string | null;
   priced: boolean;
+  pricingStatus: PricingStatus;
+  unknownBatches: number;
   budgetExceeded: boolean;
   unsupportedFormats: number;
 }

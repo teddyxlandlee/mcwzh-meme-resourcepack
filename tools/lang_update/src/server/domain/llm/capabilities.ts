@@ -14,6 +14,7 @@ interface CapabilityRow {
   responses_schema: number;
   chat_schema: number;
   chat_object: number;
+  reasoning_unsupported: number;
   checked_at: string;
   last_error_json: string | null;
   tested_json: string;
@@ -24,6 +25,7 @@ function rowToSnapshot(row: CapabilityRow): LlmCapabilitySnapshot {
     responsesSchema: row.responses_schema === 1,
     chatSchema: row.chat_schema === 1,
     chatObject: row.chat_object === 1,
+    reasoningUnsupported: row.reasoning_unsupported === 1,
     checkedAt: row.checked_at,
     lastError: row.last_error_json,
     tested: parseTested(row.tested_json),
@@ -76,12 +78,13 @@ export class DbCapabilityStore implements LlmCapabilityStore {
     this.db.run(
       `INSERT INTO llm_capabilities (
          endpoint, model, identifier, responses_schema, chat_schema, chat_object,
-         checked_at, last_error_json, tested_json
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         reasoning_unsupported, checked_at, last_error_json, tested_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(endpoint, model, identifier) DO UPDATE SET
          responses_schema = excluded.responses_schema,
          chat_schema = excluded.chat_schema,
          chat_object = excluded.chat_object,
+         reasoning_unsupported = excluded.reasoning_unsupported,
          checked_at = excluded.checked_at,
          last_error_json = excluded.last_error_json,
          tested_json = excluded.tested_json`,
@@ -92,9 +95,34 @@ export class DbCapabilityStore implements LlmCapabilityStore {
         responses,
         chatSchema,
         chatObject,
+        current?.reasoningUnsupported ? 1 : 0,
         nowIso(),
         errorText,
         JSON.stringify(tested),
+      ],
+    );
+  }
+
+  markReasoningUnsupported(endpoint: string, model: string, identifier = ''): void {
+    const current = this.get(endpoint, model, identifier);
+    this.db.run(
+      `INSERT INTO llm_capabilities (
+         endpoint, model, identifier, responses_schema, chat_schema, chat_object,
+         reasoning_unsupported, checked_at, last_error_json, tested_json
+       ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+       ON CONFLICT(endpoint, model, identifier) DO UPDATE SET
+         reasoning_unsupported = 1,
+         checked_at = excluded.checked_at`,
+      [
+        endpoint,
+        model,
+        identifier,
+        current?.responsesSchema ? 1 : 0,
+        current?.chatSchema ? 1 : 0,
+        current?.chatObject ? 1 : 0,
+        nowIso(),
+        current?.lastError ?? null,
+        JSON.stringify(current?.tested ?? []),
       ],
     );
   }
@@ -130,6 +158,7 @@ export function listCapabilities(db: Database): LlmCapabilityDto[] {
       responsesSchema: row.responses_schema === 1,
       chatSchema: row.chat_schema === 1,
       chatObject: row.chat_object === 1,
+      reasoningUnsupported: row.reasoning_unsupported === 1,
       checkedAt: row.checked_at,
       lastError: row.last_error_json,
       tested: parseTested(row.tested_json),

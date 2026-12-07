@@ -1,3 +1,4 @@
+import type { ReasoningEffort } from '../../../shared/domain';
 import type {
   LlmApiStyle,
   LlmAttemptRecord,
@@ -44,7 +45,7 @@ export interface OpenAiCompatibleOptions {
   temperature: number;
   maxTokens: number;
   formatProfile: LlmFormatProfile;
-  thinking: 'auto' | 'enabled' | 'disabled';
+  reasoningEffort: ReasoningEffort;
   timeoutMs: number;
   pricing: OpenAiPricingOptions;
   capabilities: LlmCapabilityStore;
@@ -69,6 +70,9 @@ interface RawCall {
   finishedAt: string;
   durationMs: number;
   httpStatus: number;
+  finishReason: string | null;
+  incompleteReason: string | null;
+  truncated: boolean;
 }
 
 const DEFAULT_NETWORK_RETRIES = 2;
@@ -174,6 +178,41 @@ export function extractContent(style: LlmApiStyle, body: unknown): string {
     if (text.length > 0) return text;
   }
   throw new AppError(502, 'LLM_UPSTREAM_ERROR', '模型响应里没有文本内容', { phase: 'llm' });
+}
+
+function detectOutputLimit(
+  style: LlmApiStyle,
+  body: unknown,
+): { finishReason: string | null; incompleteReason: string | null; truncated: boolean } {
+  if (!body || typeof body !== 'object') {
+    return { finishReason: null, incompleteReason: null, truncated: false };
+  }
+  if (style === 'chat') {
+    const choice = (body as { choices?: Array<{ finish_reason?: unknown }> }).choices?.[0];
+    const finishReason =
+      typeof choice?.finish_reason === 'string' ? choice.finish_reason : null;
+    return {
+      finishReason,
+      incompleteReason: null,
+      truncated: finishReason === 'length',
+    };
+  }
+  const record = body as {
+    status?: unknown;
+    incomplete_details?: { reason?: unknown };
+    output?: Array<{ type?: unknown; content?: Array<{ type?: unknown }> }>;
+  };
+  const incompleteReason =
+    typeof record.incomplete_details?.reason === 'string'
+      ? record.incomplete_details.reason
+      : null;
+  const status = typeof record.status === 'string' ? record.status : null;
+  // 兼容：有些代理把 Responses 的 reasoning 输出放在 message 之前，正文为空但状态 incomplete。
+  return {
+    finishReason: status,
+    incompleteReason,
+    truncated: status === 'incomplete' && incompleteReason === 'max_output_tokens',
+  };
 }
 
 function numberOrNull(value: unknown): number | null {
@@ -284,6 +323,7 @@ export class OpenAiCompatibleProvider implements LlmProvider {
   private readonly identifier: string;
   private readonly networkRetries: number;
   private readonly jsonRetries: number;
+  private reasoningBlocked: boolean;
 
   constructor(private readonly options: OpenAiCompatibleOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -291,6 +331,8 @@ export class OpenAiCompatibleProvider implements LlmProvider {
     this.identifier = options.identifier ?? '';
     this.networkRetries = Math.max(0, options.networkRetries ?? DEFAULT_NETWORK_RETRIES);
     this.jsonRetries = Math.max(0, options.jsonRetries ?? DEFAULT_JSON_RETRIES);
+    this.reasoningBlocked =
+      options.capabilities.get(options.baseUrl, options.model, this.identifier)?.reasoningUnsupported ?? false;
   }
 
   private rates(model: string): PriceRates | null {
@@ -302,7 +344,7 @@ export class OpenAiCompatibleProvider implements LlmProvider {
         cacheHitPerM: this.options.pricing.cacheHitPerM,
       });
     }
-    return autoPriceFor(model);
+    return autoPriceFor(model, new Date(), this.options.baseUrl);
   }
 
   async estimate(input: LlmBatchInput): Promise<{ usd: number | null; inputTokens: number }> {
@@ -312,7 +354,9 @@ export class OpenAiCompatibleProvider implements LlmProvider {
     const rates = this.rates(this.options.model);
     if (!rates) return { usd: null, inputTokens };
     const usd =
-      (inputTokens * rates.cacheMissPerM + this.options.maxTokens * rates.outputPerM) / 1_000_000;
+      (inputTokens * rates.cacheMissPerM +
+        (input.maxOutputTokens ?? this.options.maxTokens) * rates.outputPerM) /
+      1_000_000;
     return { usd: roundUsd(usd), inputTokens };
   }
 
@@ -352,6 +396,25 @@ export class OpenAiCompatibleProvider implements LlmProvider {
             break;
           }
           throw this.toUpstreamError(error);
+        }
+
+        if (raw.truncated) {
+          const truncatedError = new AppError(
+            502,
+            'LLM_OUTPUT_TRUNCATED',
+            `模型输出被截断（上限 ${this.maxTokensFor(input)} tokens），不是 JSON 语法错误`,
+            {
+              phase: 'llm',
+              maxOutputTokens: this.maxTokensFor(input),
+              outputTokens: raw.usage.outputTokens,
+              entryCount: input.entries.length,
+              reason: raw.finishReason ?? raw.incompleteReason,
+              finishReason: raw.finishReason,
+              incompleteReason: raw.incompleteReason,
+            },
+          );
+          this.record(raw, 'parse_error', truncatedError);
+          throw truncatedError;
         }
 
         try {
@@ -459,6 +522,19 @@ export class OpenAiCompatibleProvider implements LlmProvider {
     };
   }
 
+  private maxTokensFor(input: LlmBatchInput): number {
+    return input.maxOutputTokens ?? this.options.maxTokens;
+  }
+
+  private canFallbackReasoning(error: unknown): boolean {
+    return (
+      !this.reasoningBlocked &&
+      error instanceof LlmHttpError &&
+      [400, 422].includes(error.status) &&
+      /reasoning|thinking|reasoning_effort/i.test(error.body)
+    );
+  }
+
   private buildRequestBody(
     input: LlmBatchInput,
     attempt: LlmFormatAttempt,
@@ -485,10 +561,10 @@ export class OpenAiCompatibleProvider implements LlmProvider {
               },
             }
           : {}),
-        ...(this.options.thinking === 'disabled' && isDeepSeekModel(this.options.model)
-          ? { reasoning: { effort: 'none' } }
-          : {}),
-        max_output_tokens: this.options.maxTokens,
+        ...(this.reasoningBlocked
+          ? {}
+          : { reasoning: { effort: this.options.reasoningEffort === 'off' ? 'none' : this.options.reasoningEffort } }),
+        max_output_tokens: this.maxTokensFor(input),
         temperature: this.options.temperature,
       };
     }
@@ -508,10 +584,15 @@ export class OpenAiCompatibleProvider implements LlmProvider {
         { role: 'user', content: messages.user },
       ],
       ...(responseFormat ? { response_format: responseFormat } : {}),
-      ...(this.options.thinking === 'disabled' && isDeepSeekModel(this.options.model)
-        ? { thinking: { type: 'disabled' } }
-        : {}),
-      max_tokens: this.options.maxTokens,
+      ...(this.reasoningBlocked
+        ? {}
+        : this.options.reasoningEffort === 'off'
+          ? { thinking: { type: 'disabled' } }
+          : {
+              thinking: { type: 'enabled' },
+              reasoning_effort: this.options.reasoningEffort,
+            }),
+      max_tokens: this.maxTokensFor(input),
       temperature: this.options.temperature,
     };
   }
@@ -535,6 +616,15 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       } catch (error) {
         lastError = error;
         this.recordFailure(attempt, error);
+        if (this.canFallbackReasoning(error)) {
+          this.reasoningBlocked = true;
+          this.options.capabilities.markReasoningUnsupported?.(
+            this.options.baseUrl,
+            this.options.model,
+            this.identifier,
+          );
+          return this.callWithRetry(input, attempt, signal);
+        }
         if (!this.isRetryable(error) || tryIndex >= this.networkRetries) break;
         const waitMs =
           error instanceof LlmHttpError && error.status === 429
@@ -611,6 +701,7 @@ export class OpenAiCompatibleProvider implements LlmProvider {
         }
       }
       const usage = this.usageFromBody(attempt.apiStyle, body, content.length > 0 ? content : text);
+      const limit = detectOutputLimit(attempt.apiStyle, body);
       return {
         attempt,
         requestBody,
@@ -622,6 +713,9 @@ export class OpenAiCompatibleProvider implements LlmProvider {
         finishedAt,
         durationMs: Date.now() - start,
         httpStatus: response.status,
+        finishReason: limit.finishReason,
+        incompleteReason: limit.incompleteReason,
+        truncated: limit.truncated,
       };
     } finally {
       clearTimeout(timer);
@@ -645,6 +739,8 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       cacheMissTokens: usage.cacheMissTokens,
       usd: roundUsd(computeUsageCost(usage, rates)),
       currency: rates?.currency ?? null,
+      pricingStatus: rates?.pricingStatus ?? 'unknown',
+      tokenSource: extracted === null ? 'estimated' : 'usage',
     };
   }
 
@@ -683,6 +779,11 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       cacheMissTokens: null,
       cost: null,
       currency: null,
+      pricingStatus: 'unknown',
+      tokenSource: 'legacy',
+      finishReason: null,
+      incompleteReason: null,
+      truncated: false,
       startedAt,
       finishedAt,
       durationMs: Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt)),
@@ -711,6 +812,11 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       cacheMissTokens: raw.usage.cacheMissTokens,
       cost: raw.usage.usd,
       currency: raw.usage.currency,
+      pricingStatus: raw.usage.pricingStatus,
+      tokenSource: raw.usage.tokenSource,
+      finishReason: raw.finishReason,
+      incompleteReason: raw.incompleteReason,
+      truncated: raw.truncated,
       startedAt: raw.startedAt,
       finishedAt: raw.finishedAt,
       durationMs: raw.durationMs,
@@ -745,8 +851,5 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function isDeepSeekModel(model: string): boolean {
-  return /^deepseek[-_]/i.test(model.trim());
-}
 
 export type { LlmFormatMode };

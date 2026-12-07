@@ -72,6 +72,7 @@ export const updateSettingsSchema = z
         temperature: z.number().min(0).max(2).optional(),
         maxTokens: z.number().int().min(16).max(32768).optional(),
         batchSize: z.number().int().min(1).max(200).optional(),
+        concurrency: z.number().int().min(1).max(4).optional(),
         roundBudgetUsd: z.number().min(0).max(1000).optional(),
         usdPerMInput: z.number().min(0).max(10000).optional(),
         usdPerMOutput: z.number().min(0).max(10000).optional(),
@@ -79,6 +80,8 @@ export const updateSettingsSchema = z
         currency: z.enum(['CNY', 'USD']).optional(),
         promptVersion: z.string().trim().min(1).max(64).optional(),
         formatProfile: z.enum(['auto', 'responses', 'chat', 'object']).optional(),
+        reasoningEffort: z.enum(['off', 'low', 'high', 'max']).optional(),
+        /** @deprecated 兼容 M2；服务端映射 disabled→off、enabled→high、auto→off。 */
         thinking: z.enum(['auto', 'enabled', 'disabled']).optional(),
         timeoutMs: z.number().int().min(1000).max(600000).optional(),
         networkRetries: z.number().int().min(0).max(10).optional(),

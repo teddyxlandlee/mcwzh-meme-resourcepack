@@ -98,7 +98,7 @@ interface LlmSetup {
   service: (fetchImpl: typeof fetch) => LlmGenerationService;
 }
 
-async function setup(options: { budget?: number; batchSize?: number; formatProfile?: string; model?: string; pricingMode?: 'auto' | 'custom'; currency?: 'CNY' | 'USD' } = {}): Promise<LlmSetup> {
+async function setup(options: { budget?: number; batchSize?: number; formatProfile?: string; model?: string; pricingMode?: 'auto' | 'custom'; currency?: 'CNY' | 'USD'; baseUrl?: string } = {}): Promise<LlmSetup> {
   const context = createTestContext();
   contexts.push(context);
   const services = makeServices(context);
@@ -118,7 +118,7 @@ async function setup(options: { budget?: number; batchSize?: number; formatProfi
   );
   services.glossary.approve(created.entry.id, { expectedRevision: 1 }, 'tester');
   const runId = await createDiffedRun(services);
-  setSetting(context.db, 'llm.baseUrl', 'https://fake.llm/v1');
+  setSetting(context.db, 'llm.baseUrl', options.baseUrl ?? 'https://fake.llm/v1');
   setSetting(context.db, 'llm.model', options.model ?? 'fake-model');
   setSetting(context.db, 'llm.apiKey', SECRET);
   setSetting(context.db, 'llm.temperature', '0.3');
@@ -470,6 +470,7 @@ describe('LLM 调用日志与成本', () => {
       batchSize: 10,
       model: 'deepseek-flash',
       pricingMode: 'auto',
+      baseUrl: 'https://api.deepseek.com/v1',
     });
     const fake = makeFakeFetch((call) => chatReply(JSON.stringify(suggestionsBody(call))));
     const service = setupResult.service(fake.fetchImpl);
@@ -503,14 +504,183 @@ describe('LLM 调用日志与成本', () => {
     expect(retried.succeeded).toBe(2);
     expect(retried.failed).toBe(0);
     const statuses = setupResult.db.all<{ status: string }>(
-      'SELECT status FROM llm_batches WHERE run_id = ?',
+      'SELECT status FROM llm_batches WHERE run_id = ? AND superseded_by IS NULL',
       [setupResult.runId],
     );
+    expect(statuses.length).toBeGreaterThan(0);
     expect(statuses.every((row) => row.status === 'succeeded')).toBe(true);
     const attempts = setupResult.db.all<{ status: string }>(
       'SELECT status FROM llm_attempts WHERE status = ?',
       ['ok'],
     );
     expect(attempts.length).toBe(2);
+  });
+});
+
+describe('M2.1 输出稳定性', () => {
+  it('batchSize 真正生效，输出预算按条目数放大', async () => {
+    const setupResult = await setup({ batchSize: 20, formatProfile: 'object' });
+    for (let index = 0; index < 80; index += 1) {
+      setupResult.db.run(
+        `INSERT INTO diff_entries (run_id, key, category, queued, en_value, zh_value, main_value, flags_json, term_hits_json)
+         VALUES (?, ?, 'new', 1, ?, ?, NULL, '[]', '[]')`,
+        [setupResult.runId, `bulk.test_${index}`, `Bulk ${index}`, `批量 ${index}`],
+      );
+    }
+    const fake = makeFakeFetch((call) => chatReply(JSON.stringify(suggestionsBody(call))));
+    const result = await setupResult.service(fake.fetchImpl).generate(setupResult.runId, {
+      regenerate: true,
+    });
+    expect(result.failed).toBe(0);
+    const batches = setupResult.db.all<{ entry_count: number }>(
+      'SELECT entry_count FROM llm_batches WHERE run_id = ? AND superseded_by IS NULL',
+      [setupResult.runId],
+    );
+    expect(batches.length).toBeGreaterThan(4);
+    expect(Math.max(...batches.map((row) => row.entry_count))).toBeLessThanOrEqual(20);
+
+    const bigCall = fake.calls.find((call) => entriesOf(call).length === 20);
+    expect(bigCall).toBeDefined();
+    expect(bigCall!.body.max_tokens as number).toBeGreaterThanOrEqual(8000);
+  });
+
+  it('截断单独报 LLM_OUTPUT_TRUNCATED，不按坏 JSON 重试', async () => {
+    const setupResult = await setup({ batchSize: 20, formatProfile: 'object' });
+    const first = setupResult.db.get<{ key: string }>(
+      'SELECT key FROM diff_entries WHERE run_id = ? LIMIT 1',
+      [setupResult.runId],
+    );
+    expect(first).toBeDefined();
+    setupResult.db.run('UPDATE diff_entries SET queued = 0 WHERE run_id = ? AND key != ?', [
+      setupResult.runId,
+      first!.key,
+    ]);
+    const fake = makeFakeFetch(() =>
+      jsonResponse({
+        choices: [
+          {
+            message: { content: '{"suggestions":[' },
+            finish_reason: 'length',
+          },
+        ],
+        usage: { prompt_tokens: 200, completion_tokens: 2048 },
+      }),
+    );
+    const result = await setupResult.service(fake.fetchImpl).generate(setupResult.runId, {
+      regenerate: true,
+    });
+    expect(result.failed).toBe(1);
+    expect(fake.calls).toHaveLength(1);
+
+    const batch = setupResult.db.get<{ error_json: string; pricing_status: string }>(
+      'SELECT error_json, pricing_status FROM llm_batches WHERE run_id = ?',
+      [setupResult.runId],
+    );
+    expect(batch?.error_json).toContain('LLM_OUTPUT_TRUNCATED');
+    expect(batch?.error_json).not.toContain('不是合法 JSON');
+
+    const attempt = setupResult.db.get<{
+      status: string;
+      finish_reason: string;
+      incomplete_reason: string | null;
+    }>('SELECT status, finish_reason, incomplete_reason FROM llm_attempts LIMIT 1');
+    expect(attempt?.status).toBe('parse_error');
+    expect(attempt?.finish_reason).toBe('length');
+  });
+
+  it('reasoning 默认关闭，路由式模型名也一样；手动开启才发送强度', async () => {
+    const setupResult = await setup({
+      batchSize: 10,
+      formatProfile: 'chat',
+      model: 'deepseek/deepseek-v4.1-flash-1017',
+    });
+    const fake = makeFakeFetch((call) => chatReply(JSON.stringify(suggestionsBody(call))));
+    const service = setupResult.service(fake.fetchImpl);
+    await service.generate(setupResult.runId, { regenerate: true });
+    expect(fake.calls.length).toBeGreaterThan(0);
+    expect(
+      fake.calls.every((call) => (call.body.thinking as { type?: string }).type === 'disabled'),
+    ).toBe(true);
+    expect(fake.calls.every((call) => call.body.reasoning_effort === undefined)).toBe(true);
+
+    setSetting(setupResult.db, 'llm.reasoningEffort', 'high');
+    const before = fake.calls.length;
+    await service.generate(setupResult.runId, { regenerate: true });
+    const highCalls = fake.calls.slice(before);
+    expect(
+      highCalls.every((call) => (call.body.thinking as { type?: string }).type === 'enabled'),
+    ).toBe(true);
+    expect(highCalls.every((call) => call.body.reasoning_effort === 'high')).toBe(true);
+  });
+
+  it('非官方端点 + auto 不套官方价：消费未知、cost 为 null', async () => {
+    const setupResult = await setup({
+      batchSize: 10,
+      formatProfile: 'object',
+      model: 'deepseek-flash',
+      pricingMode: 'auto',
+      baseUrl: 'https://proxy.example.com/v1',
+    });
+    const fake = makeFakeFetch((call) => chatReply(JSON.stringify(suggestionsBody(call))));
+    const result = await setupResult.service(fake.fetchImpl).generate(setupResult.runId, {
+      regenerate: true,
+    });
+    expect(result.priced).toBe(false);
+    expect(result.usd).toBeNull();
+    expect(result.pricingStatus).toBe('unknown');
+    const batch = setupResult.db.get<{ pricing_status: string; cost_amount: number | null }>(
+      'SELECT pricing_status, cost_amount FROM llm_batches LIMIT 1',
+    );
+    expect(batch?.pricing_status).toBe('unknown');
+    expect(batch?.cost_amount).toBeNull();
+  });
+});
+
+describe('M2.1 并发', () => {
+  it('concurrency 限制在飞请求数，默认串行可退', async () => {
+    const setupResult = await setup({ batchSize: 1, formatProfile: 'object' });
+    for (let index = 0; index < 20; index += 1) {
+      setupResult.db.run(
+        `INSERT INTO diff_entries (run_id, key, category, queued, en_value, zh_value, main_value, flags_json, term_hits_json)
+         VALUES (?, ?, 'new', 1, ?, ?, NULL, '[]', '[]')`,
+        [setupResult.runId, `parallel.test_${index}`, `Parallel ${index}`, `并行 ${index}`],
+      );
+    }
+    setSetting(setupResult.db, 'llm.concurrency', '3');
+    let active = 0;
+    let maxActive = 0;
+    const fake = makeFakeFetch((call) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      return new Promise<Response>((resolve) => {
+        setTimeout(() => {
+          active -= 1;
+          resolve(chatReply(JSON.stringify(suggestionsBody(call))));
+        }, 5);
+      }) as unknown as Response;
+    });
+    const result = await setupResult.service(fake.fetchImpl).generate(setupResult.runId, {
+      regenerate: true,
+    });
+    expect(result.failed).toBe(0);
+    expect(maxActive).toBeLessThanOrEqual(3);
+    expect(maxActive).toBeGreaterThan(1);
+  });
+});
+
+describe('M2.1 缓存兼容', () => {
+  it('改 reasoning/maxTokens 不改变 cache key，旧结果继续命中', async () => {
+    const setupResult = await setup({ batchSize: 10, formatProfile: 'object' });
+    const fake = makeFakeFetch((call) => chatReply(JSON.stringify(suggestionsBody(call))));
+    const service = setupResult.service(fake.fetchImpl);
+    const first = await service.generate(setupResult.runId, { regenerate: false });
+    expect(first.cached).toBe(0);
+    const calls = fake.calls.length;
+
+    setSetting(setupResult.db, 'llm.reasoningEffort', 'high');
+    setSetting(setupResult.db, 'llm.maxTokens', '4096');
+    const second = await service.generate(setupResult.runId, { regenerate: false });
+    expect(second.cached).toBe(first.batches);
+    expect(fake.calls.length).toBe(calls);
   });
 });

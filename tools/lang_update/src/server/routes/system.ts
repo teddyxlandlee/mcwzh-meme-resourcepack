@@ -225,7 +225,7 @@ export async function registerSystemRoutes(
       temperature: config.temperature,
       maxTokens: config.maxTokens,
       formatProfile: config.formatProfile,
-      thinking: config.thinking,
+      reasoningEffort: config.reasoningEffort,
       pricing: {
         mode: config.pricingMode,
         currency: config.currency,

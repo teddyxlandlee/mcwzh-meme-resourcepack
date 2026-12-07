@@ -1,4 +1,4 @@
-import { formatMoney } from '../../shared/money';
+import { formatCount, formatMoney } from '../../shared/money';
 
 export function CostBadge({
   amount,
@@ -12,13 +12,13 @@ export function CostBadge({
   cached?: boolean;
 }) {
   const tokenText = tokens
-    ? `${tokens.input} in / ${tokens.output} out${tokens.cacheHit ? `（缓存 ${tokens.cacheHit}）` : ''}`
+    ? `${formatCount(tokens.input)} in / ${formatCount(tokens.output)} out${tokens.cacheHit ? `（缓存 ${formatCount(tokens.cacheHit)}）` : ''}`
     : null;
   return (
     <span className={cached ? 'chip chip-ok' : 'chip'} title={tokenText ?? undefined}>
       {cached ? '缓存命中 · ' : ''}
+      {tokenText ? `${tokenText} · ` : ''}
       {formatMoney(amount, currency)}
-      {tokenText ? ` · ${tokenText}` : ''}
     </span>
   );
 }
