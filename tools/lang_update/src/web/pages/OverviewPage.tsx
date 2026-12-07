@@ -413,9 +413,13 @@ export function OverviewPage() {
             <span className="chip chip-warn">warn {validation?.warn ?? 0}</span>
             {batchSummary && (
               <CostBadge
-                usd={batchSummary.priced ? batchSummary.usd : null}
-                tokens={{ input: batchSummary.inputTokens, output: batchSummary.outputTokens }}
-                priced={batchSummary.priced}
+                amount={batchSummary.usd}
+                currency={batchSummary.currency}
+                tokens={{
+                  input: batchSummary.inputTokens,
+                  output: batchSummary.outputTokens,
+                  cacheHit: batchSummary.cacheHitTokens,
+                }}
               />
             )}
             {batchSummary && batchSummary.failed > 0 && (

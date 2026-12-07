@@ -21,6 +21,12 @@
 7. 写后复查拆成 9 项：`parseable` / `file_style` / `duplicate_keys` / `main_key_count` / `expected_values` / `overlay_values` / `untouched_keys` / `idempotent` / `term_checks`。
 8. `MODIFY` 因无旁证降级 `REVIEW` 时保留建议值供人参考；仅 `KEEP`/`SKIP` 的值清空。
 9. 生成任务即使有批次失败也返回 `succeeded`，结果带 `failed` 与 `unsupportedFormats`；写回/打包仍要求零待办、零 error、审计通过。
+10. **调用现场**：新增 `0003_llm_telemetry_cost.sql` 与 `llm_attempts` 表，每次 HTTP 调用（含 429/5xx 重试、格式降级、坏 JSON 重试）单独记录请求体、原始响应、状态、tokens、费用与耗时；评审页可按批查看“调用日志”。
+11. **DeepSeek Responses 思维链**：思考模式会先返回 `type=reasoning` 的思维链 item，再返回 `type=message`。解析器只取 message 内的 `output_text`/`text`，并忽略 `reasoning_text`；这正是此前“46/47 批不是合法 JSON”的根因，schema 本身没有问题。
+12. **重试策略**：原设计“坏 JSON 不重试”改为**有界重试**——每个格式档位内按指数退避重试 `llm.jsonRetries`（默认 2）次，仍失败则降级到下一档；429/5xx/网络错误按 `llm.networkRetries`（默认 2）指数退避。所有尝试都落库、都计费，不做无限重试。
+13. **成本**：默认按 DeepSeek 官方人民币峰谷价自动计价（`deepseek-flash` / `deepseek-v4-pro`，缓存命中/未命中分开），失败请求的 token 也计入；只有模型无内置价且未配置自定义单价时才显示“未计价”，不再把未计价显示成 0。
+14. **思考模式**：新增 `0004_llm_thinking.sql`，默认 `llm.thinking=disabled`，Responses 请求带 `reasoning.effort="none"`、Chat 请求带 `thinking.type="disabled"`。翻译批次不需要思维链，关闭后 JSON 更稳、输出不被挤占、成本更低；设置页可切回模型默认或开启。
+
 
 ---
 

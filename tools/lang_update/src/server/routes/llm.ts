@@ -44,6 +44,32 @@ export async function registerLlmRoutes(
     return llm.listBatches(runId, query.limit);
   });
 
+  app.post('/api/runs/:id/batches/retry-failed', async (request, reply) => {
+    const runId = (request.params as { id: string }).id;
+    runs.requireRun(runId);
+    const active = runner.activeForRun(runId);
+    if (active) {
+      throw new AppError(409, 'RUN_BUSY', '该 run 已有进行中的任务', { jobId: active.id });
+    }
+    const config = readLlmConfig(db);
+    if (!isLlmConfigured(config)) {
+      throw new AppError(409, 'LLM_NOT_CONFIGURED', '请先在设置页填写 base URL、模型与 API Key');
+    }
+    const input = parseInput(batchRetrySchema, request.body ?? {});
+    const job = runner.create(
+      'generate_run',
+      { runId, retryFailed: true, input },
+      runId,
+    );
+    return reply.code(202).send({ jobId: job.id });
+  });
+
+  app.get('/api/runs/:id/batches/:batchId/attempts', async (request) => {
+    const params = request.params as { id: string; batchId: string };
+    runs.requireRun(params.id);
+    return { items: llm.listAttempts(params.batchId) };
+  });
+
   app.post('/api/runs/:id/batches/:batchId/retry', async (request, reply) => {
     const params = request.params as { id: string; batchId: string };
     runs.requireRun(params.id);

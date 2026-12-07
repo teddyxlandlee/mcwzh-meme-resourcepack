@@ -75,9 +75,14 @@ export const updateSettingsSchema = z
         roundBudgetUsd: z.number().min(0).max(1000).optional(),
         usdPerMInput: z.number().min(0).max(10000).optional(),
         usdPerMOutput: z.number().min(0).max(10000).optional(),
+        pricingMode: z.enum(['auto', 'custom']).optional(),
+        currency: z.enum(['CNY', 'USD']).optional(),
         promptVersion: z.string().trim().min(1).max(64).optional(),
         formatProfile: z.enum(['auto', 'responses', 'chat', 'object']).optional(),
+        thinking: z.enum(['auto', 'enabled', 'disabled']).optional(),
         timeoutMs: z.number().int().min(1000).max(600000).optional(),
+        networkRetries: z.number().int().min(0).max(10).optional(),
+        jsonRetries: z.number().int().min(0).max(10).optional(),
       })
       .optional(),
     validation: z

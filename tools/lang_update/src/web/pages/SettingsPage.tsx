@@ -4,6 +4,7 @@ import type {
   LlmTestResponse,
   SettingsDto,
 } from '../../shared/domain';
+import { currencySymbol } from '../../shared/money';
 import { apiDelete, apiPatch, apiPost, errorText } from '../api/client';
 import { StatusBadge } from '../components/StatusBadge';
 import { useApi } from '../hooks/useApi';
@@ -47,10 +48,16 @@ export function SettingsPage() {
     roundBudgetUsd: 1,
     usdPerMInput: 0,
     usdPerMOutput: 0,
+    pricingMode: 'auto' as 'auto' | 'custom',
+    currency: 'CNY' as 'CNY' | 'USD',
     promptVersion: 'memify-v1',
     formatProfile: 'auto' as 'auto' | 'responses' | 'chat' | 'object',
+    thinking: 'disabled' as 'auto' | 'enabled' | 'disabled',
     timeoutMs: 120000,
+    networkRetries: 2,
+    jsonRetries: 2,
   });
+  const [autoPricing, setAutoPricing] = useState<SettingsDto['llm']['autoPricing']>(null);
   const [thresholds, setThresholds] = useState({ maxLengthRatio: 2, minLengthRatio: 0.2, maxChars: 200 });
   const [safeWordsFile, setSafeWordsFile] = useState('');
   const [testResult, setTestResult] = useState<LlmTestResponse | null>(null);
@@ -70,10 +77,16 @@ export function SettingsPage() {
       roundBudgetUsd: settings.data!.llm.roundBudgetUsd,
       usdPerMInput: settings.data!.llm.usdPerMInput,
       usdPerMOutput: settings.data!.llm.usdPerMOutput,
+      pricingMode: settings.data!.llm.pricingMode,
+      currency: settings.data!.llm.currency,
       promptVersion: settings.data!.llm.promptVersion,
       formatProfile: settings.data!.llm.formatProfile,
+      thinking: settings.data!.llm.thinking,
       timeoutMs: settings.data!.llm.timeoutMs,
+      networkRetries: settings.data!.llm.networkRetries,
+      jsonRetries: settings.data!.llm.jsonRetries,
     }));
+    setAutoPricing(settings.data.llm.autoPricing);
     setThresholds(settings.data.validation);
     setSafeWordsFile('');
   }, [settings.data?.llm.baseUrl, settings.data?.llm.model, settings.data?.llm.capabilities]);
@@ -112,8 +125,13 @@ export function SettingsPage() {
           roundBudgetUsd: llm.roundBudgetUsd,
           usdPerMInput: llm.usdPerMInput,
           usdPerMOutput: llm.usdPerMOutput,
+          pricingMode: llm.pricingMode,
+          currency: llm.currency,
+          networkRetries: llm.networkRetries,
+          jsonRetries: llm.jsonRetries,
           promptVersion: llm.promptVersion.trim(),
           formatProfile: llm.formatProfile,
+          thinking: llm.thinking,
           timeoutMs: llm.timeoutMs,
         },
       });
@@ -268,6 +286,20 @@ export function SettingsPage() {
             </select>
           </label>
           <label className="form-row">
+            <span>思考模式</span>
+            <select
+              className="input"
+              value={llm.thinking}
+              onChange={(event) =>
+                setLlm({ ...llm, thinking: event.target.value as typeof llm.thinking })
+              }
+            >
+              <option value="disabled">关闭（翻译批次推荐，JSON 更稳、更省）</option>
+              <option value="auto">模型默认</option>
+              <option value="enabled">开启（更贵，可能挤占输出）</option>
+            </select>
+          </label>
+          <label className="form-row">
             <span>温度</span>
             <input
               className="input"
@@ -301,7 +333,20 @@ export function SettingsPage() {
             />
           </label>
           <label className="form-row">
-            <span>单轮预算 USD（0 = 不限）</span>
+            <span>计价方式</span>
+            <select
+              className="input"
+              value={llm.pricingMode}
+              onChange={(event) =>
+                setLlm({ ...llm, pricingMode: event.target.value as 'auto' | 'custom' })
+              }
+            >
+              <option value="auto">自动（内置 DeepSeek 峰谷价）</option>
+              <option value="custom">自定义单价</option>
+            </select>
+          </label>
+          <label className="form-row">
+            <span>单轮预算（{currencySymbol(llm.currency)}，0 = 不限）</span>
             <input
               className="input"
               type="number"
@@ -312,25 +357,61 @@ export function SettingsPage() {
             />
           </label>
           <label className="form-row">
-            <span>输入单价 USD / 百万 tokens</span>
+            <span>输入单价（未命中缓存，{currencySymbol(llm.currency)}/百万）</span>
             <input
               className="input"
               type="number"
               step="0.01"
               min={0}
+              disabled={llm.pricingMode === 'auto'}
               value={llm.usdPerMInput}
               onChange={(event) => setLlm({ ...llm, usdPerMInput: Number(event.target.value) })}
             />
           </label>
           <label className="form-row">
-            <span>输出单价 USD / 百万 tokens</span>
+            <span>输出单价（{currencySymbol(llm.currency)}/百万）</span>
             <input
               className="input"
               type="number"
               step="0.01"
               min={0}
+              disabled={llm.pricingMode === 'auto'}
               value={llm.usdPerMOutput}
               onChange={(event) => setLlm({ ...llm, usdPerMOutput: Number(event.target.value) })}
+            />
+          </label>
+          <label className="form-row">
+            <span>计价币种（仅自定义）</span>
+            <select
+              className="input"
+              value={llm.currency}
+              disabled={llm.pricingMode === 'auto'}
+              onChange={(event) => setLlm({ ...llm, currency: event.target.value as 'CNY' | 'USD' })}
+            >
+              <option value="CNY">人民币 CNY</option>
+              <option value="USD">美元 USD</option>
+            </select>
+          </label>
+          <label className="form-row">
+            <span>网络重试次数（429/5xx/超时）</span>
+            <input
+              className="input"
+              type="number"
+              min={0}
+              max={10}
+              value={llm.networkRetries}
+              onChange={(event) => setLlm({ ...llm, networkRetries: Number(event.target.value) })}
+            />
+          </label>
+          <label className="form-row">
+            <span>坏 JSON 重试次数（每档位）</span>
+            <input
+              className="input"
+              type="number"
+              min={0}
+              max={10}
+              value={llm.jsonRetries}
+              onChange={(event) => setLlm({ ...llm, jsonRetries: Number(event.target.value) })}
             />
           </label>
           <label className="form-row">
@@ -384,8 +465,22 @@ export function SettingsPage() {
             )}
           </div>
         )}
+        {llm.pricingMode === 'auto' && (
+          <p className="hint">
+            内置自动计价：{autoPricing ? (
+              <>
+                {autoPricing.label}：缓存命中 {currencySymbol(autoPricing.currency)}
+                {autoPricing.cacheHitPerM}/M，未命中 {currencySymbol(autoPricing.currency)}
+                {autoPricing.cacheMissPerM}/M，输出 {currencySymbol(autoPricing.currency)}
+                {autoPricing.outputPerM}/M（{autoPricing.period === 'peak' ? '高峰' : '空闲'}）。
+              </>
+            ) : (
+              <>当前模型没有内置价格，将只统计 tokens，不显示金额。</>
+            )}
+          </p>
+        )}
         <p className="hint">
-          计价两项都为 0 时只统计 tokens、不拦预算；401/403/429 不做格式降级。Key 只写不读，
+          计价不可用时不拦预算、只统计 tokens；401/403/429 不做格式降级。Key 只写不读，
           环境变量 <code>LLM_API_KEY</code> 可作后备。
         </p>
       </section>

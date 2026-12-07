@@ -126,7 +126,15 @@ export function buildServices(
       const input = (ctx.payload.input ?? {}) as GenerateInput;
       const retryBatchId =
         typeof ctx.payload.retryBatchId === 'string' ? ctx.payload.retryBatchId : null;
+      const retryFailed = ctx.payload.retryFailed === true;
       try {
+        if (retryFailed) {
+          return await llm.retryFailed(
+            runId,
+            { regenerate: input.regenerate === true },
+            (update) => ctx.progress(update),
+          );
+        }
         if (retryBatchId !== null) {
           return await llm.retryBatch(
             runId,

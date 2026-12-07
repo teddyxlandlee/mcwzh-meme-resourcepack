@@ -55,10 +55,48 @@ export interface LlmSuggestion {
   risks: string[];
 }
 
+export type LlmAttemptStatus =
+  | 'ok'
+  | 'parse_error'
+  | 'schema_error'
+  | 'http_error'
+  | 'network_error'
+  | 'timeout';
+
+export interface LlmAttemptRecord {
+  apiStyle: LlmApiStyle;
+  formatMode: LlmFormatMode;
+  status: LlmAttemptStatus;
+  httpStatus: number | null;
+  model: string;
+  requestBody: unknown;
+  responseText: string | null;
+  error: { code: string; message: string; details?: unknown } | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheHitTokens: number | null;
+  cacheMissTokens: number | null;
+  cost: number | null;
+  currency: string | null;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+}
+
+export interface LlmUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheHitTokens: number;
+  cacheMissTokens: number;
+  /** 计价金额；币种见 currency。字段名沿用历史列 usd。 */
+  usd: number | null;
+  currency: string | null;
+}
+
 export interface LlmBatchResult {
   model: string;
   promptVersion: string;
-  usage: { inputTokens: number; outputTokens: number; usd: number | null };
+  usage: LlmUsage;
   suggestions: LlmSuggestion[];
   apiStyle: LlmApiStyle;
   formatMode: LlmFormatMode;

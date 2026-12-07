@@ -8,6 +8,7 @@ import type {
 import type { Database } from '../../db/database';
 import { AppError } from '../../lib/http';
 import { parseJsonColumn } from '../../lib/json';
+import { formatMoney } from '../../../shared/money';
 import type { GlossaryService } from '../glossary/service';
 import type { RunService } from '../runs/service';
 import { listCorrections } from '../legacy/corrections';
@@ -122,7 +123,7 @@ export class ReportService {
     lines.push('', '## AI 批次与成本', '');
     lines.push(
       table(
-        ['批次', '成功', '失败', '预算跳过', '缓存', '输入 tokens', '输出 tokens', 'USD'],
+        ['批次', '成功', '失败', '预算跳过', '缓存', '输入 tokens', '输出 tokens', '费用'],
         [[
           String(batches.batches),
           String(batches.succeeded),
@@ -131,7 +132,7 @@ export class ReportService {
           String(batches.cached),
           String(batches.inputTokens),
           String(batches.outputTokens),
-          batches.priced ? `$${batches.usd.toFixed(4)}` : '未配置计价',
+          formatMoney(batches.usd, batches.currency),
         ]],
       ),
     );
@@ -294,9 +295,12 @@ export class ReportService {
       input_tokens: number | null;
       output_tokens: number | null;
       usd: number | null;
-    }>('SELECT status, cached, input_tokens, output_tokens, usd FROM llm_batches WHERE run_id = ?', [
-      runId,
-    ]);
+      currency: string | null;
+    }>(
+      'SELECT status, cached, input_tokens, output_tokens, usd, currency FROM llm_batches WHERE run_id = ?',
+      [runId],
+    );
+    const withCost = rows.filter((row) => row.usd !== null);
     return {
       batches: rows.length,
       succeeded: rows.filter((row) => row.status === 'succeeded').length,
@@ -305,8 +309,8 @@ export class ReportService {
       cached: rows.filter((row) => row.cached === 1).length,
       inputTokens: rows.reduce((sum, row) => sum + (row.input_tokens ?? 0), 0),
       outputTokens: rows.reduce((sum, row) => sum + (row.output_tokens ?? 0), 0),
-      usd: rows.reduce((sum, row) => sum + (row.usd ?? 0), 0),
-      priced: rows.some((row) => row.usd !== null),
+      usd: withCost.length > 0 ? withCost.reduce((sum, row) => sum + (row.usd ?? 0), 0) : null,
+      currency: withCost.find((row) => row.currency !== null)?.currency ?? null,
     };
   }
 }

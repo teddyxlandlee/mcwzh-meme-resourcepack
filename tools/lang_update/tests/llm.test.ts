@@ -98,7 +98,7 @@ interface LlmSetup {
   service: (fetchImpl: typeof fetch) => LlmGenerationService;
 }
 
-async function setup(options: { budget?: number; batchSize?: number; formatProfile?: string } = {}): Promise<LlmSetup> {
+async function setup(options: { budget?: number; batchSize?: number; formatProfile?: string; model?: string; pricingMode?: 'auto' | 'custom'; currency?: 'CNY' | 'USD' } = {}): Promise<LlmSetup> {
   const context = createTestContext();
   contexts.push(context);
   const services = makeServices(context);
@@ -119,7 +119,7 @@ async function setup(options: { budget?: number; batchSize?: number; formatProfi
   services.glossary.approve(created.entry.id, { expectedRevision: 1 }, 'tester');
   const runId = await createDiffedRun(services);
   setSetting(context.db, 'llm.baseUrl', 'https://fake.llm/v1');
-  setSetting(context.db, 'llm.model', 'fake-model');
+  setSetting(context.db, 'llm.model', options.model ?? 'fake-model');
   setSetting(context.db, 'llm.apiKey', SECRET);
   setSetting(context.db, 'llm.temperature', '0.3');
   setSetting(context.db, 'llm.maxTokens', '1024');
@@ -128,6 +128,10 @@ async function setup(options: { budget?: number; batchSize?: number; formatProfi
   setSetting(context.db, 'llm.usdPerMInput', '1');
   setSetting(context.db, 'llm.usdPerMOutput', '2');
   setSetting(context.db, 'llm.promptVersion', 'memify-v1');
+  setSetting(context.db, 'llm.pricingMode', options.pricingMode ?? 'custom');
+  setSetting(context.db, 'llm.currency', options.currency ?? 'USD');
+  setSetting(context.db, 'llm.networkRetries', '2');
+  setSetting(context.db, 'llm.jsonRetries', '2');
   setSetting(context.db, 'llm.formatProfile', options.formatProfile ?? 'auto');
   setSetting(context.db, 'llm.timeoutMs', '5000');
   return {
@@ -142,6 +146,7 @@ async function setup(options: { budget?: number; batchSize?: number; formatProfi
         config: context.config,
         glossary: services.glossary,
         fetchImpl,
+        sleep: async () => undefined,
       }),
   };
 }
@@ -213,7 +218,7 @@ describe('AI 提案：格式能力链', () => {
   });
 
   it('429 退避后重试一次；请求带 schema 结构', async () => {
-    const setupResult = await setup({ formatProfile: 'responses', batchSize: 10 });
+    const setupResult = await setup({ formatProfile: 'responses', batchSize: 10, model: 'deepseek-flash' });
     let attempts = 0;
     const fake = makeFakeFetch((call) => {
       attempts += 1;
@@ -240,8 +245,8 @@ describe('AI 提案：格式能力链', () => {
     const service = setupResult.service(fake.fetchImpl);
     const result = await service.generate(setupResult.runId, { regenerate: true });
     expect(result.failed).toBeGreaterThan(0);
-    // 每个批最多一次：两批 → 两次调用
-    expect(fake.calls.length).toBe(result.batches);
+    // 每个批在一个档位内重试 3 次（1 次 + jsonRetries=2），两批共 6 次。
+    expect(fake.calls.length).toBe(result.batches * 3);
     const errors = setupResult.db.all<{ error_json: string }>(
       'SELECT error_json FROM llm_batches WHERE run_id = ? AND status = ?',
       [setupResult.runId, 'failed'],
@@ -331,6 +336,7 @@ describe('AI 提案：格式能力链', () => {
       config: context.config,
       glossary: services.glossary,
       fetchImpl: context.server.fetchImpl,
+      sleep: async () => undefined,
     });
     await expect(service.generate(runId, { regenerate: false })).rejects.toThrowError(/base URL、模型与 API Key/);
   });
@@ -349,5 +355,162 @@ describe('旁证检索', () => {
     expect(refs.every((ref) => ref.key !== 'block.minecraft.packed_ice_bricks')).toBe(true);
     expect(refs.some((ref) => ref.key === 'block.minecraft.packed_ice')).toBe(true);
     void server;
+  });
+});
+
+describe('LLM 调用日志与成本', () => {
+  it('Responses 只取 message 的 output_text，忽略 reasoning 思维链', async () => {
+    const setupResult = await setup({ formatProfile: 'responses', batchSize: 10, model: 'deepseek-flash' });
+    const fake = makeFakeFetch((call) => {
+      const content = JSON.stringify(suggestionsBody(call));
+      return jsonResponse({
+        output: [
+          {
+            type: 'reasoning',
+            content: [{ type: 'reasoning_text', text: 'We need answer JSON only. Let me think...' }],
+          },
+          {
+            type: 'message',
+            content: [{ type: 'output_text', text: content }],
+          },
+        ],
+        usage: {
+          input_tokens: 900,
+          output_tokens: 120,
+          input_tokens_details: { cached_tokens: 400 },
+          output_tokens_details: { reasoning_tokens: 80 },
+        },
+      });
+    });
+    const service = setupResult.service(fake.fetchImpl);
+    const result = await service.generate(setupResult.runId, { regenerate: true });
+    expect(result.failed).toBe(0);
+    expect(result.batches).toBe(2);
+    expect((fake.calls[0]!.body.reasoning as { effort?: string }).effort).toBe('none');
+    const candidates = setupResult.db.all<{ verdict: string }>(
+      'SELECT verdict FROM candidates WHERE run_id = ?',
+      [setupResult.runId],
+    );
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates.every((row) => row.verdict === 'KEEP')).toBe(true);
+
+    const attempt = setupResult.db.get<{
+      response_text: string;
+      input_tokens: number;
+      output_tokens: number;
+      cache_hit_tokens: number;
+      cache_miss_tokens: number;
+      status: string;
+    }>('SELECT * FROM llm_attempts WHERE status = ? LIMIT 1', ['ok']);
+    expect(attempt?.status).toBe('ok');
+    expect(attempt?.response_text).toContain('reasoning_text');
+    expect(attempt?.input_tokens).toBe(900);
+    expect(attempt?.output_tokens).toBe(120);
+    expect(attempt?.cache_hit_tokens).toBe(400);
+    expect(attempt?.cache_miss_tokens).toBe(500);
+  });
+
+  it('每次调用落库 request/response；批次与 attempts 都记录成本', async () => {
+    const setupResult = await setup({ formatProfile: 'object', batchSize: 10, model: 'deepseek-flash' });
+    const fake = makeFakeFetch((call) => chatReply(JSON.stringify(suggestionsBody(call))));
+    const service = setupResult.service(fake.fetchImpl);
+    await service.generate(setupResult.runId, { regenerate: true });
+    expect((fake.calls[0]!.body.thinking as { type?: string }).type).toBe('disabled');
+
+    const attempts = setupResult.db.all<{
+      request_json: string;
+      response_text: string | null;
+      cost: number;
+      currency: string;
+      status: string;
+    }>('SELECT request_json, response_text, cost, currency, status FROM llm_attempts');
+    expect(attempts.length).toBe(2);
+    for (const attempt of attempts) {
+      expect(attempt.status).toBe('ok');
+      expect(attempt.request_json).toContain('deepseek-flash');
+      expect(attempt.response_text).toContain('suggestions');
+      expect(attempt.cost).toBeGreaterThan(0);
+      expect(attempt.currency).toBe('USD');
+    }
+
+    const batch = setupResult.db.get<{ usd: number; currency: string; input_tokens: number }>(
+      'SELECT usd, currency, input_tokens FROM llm_batches WHERE status = ? LIMIT 1',
+      ['succeeded'],
+    );
+    expect(batch?.usd).toBeGreaterThan(0);
+    expect(batch?.currency).toBe('USD');
+    expect(batch?.input_tokens).toBe(120);
+  });
+
+  it('坏 JSON 重试后仍失败：失败批也计入 tokens 与成本', async () => {
+    const setupResult = await setup({ formatProfile: 'object', batchSize: 10 });
+    const fake = makeFakeFetch(() => chatReply('这不是 JSON，只是分析过程'));
+    const service = setupResult.service(fake.fetchImpl);
+    const result = await service.generate(setupResult.runId, { regenerate: true });
+    expect(result.failed).toBe(2);
+    expect(result.usd).not.toBeNull();
+    expect(result.usd).toBeGreaterThan(0);
+    const attempts = setupResult.db.all<{ status: string; cost: number | null }>(
+      'SELECT status, cost FROM llm_attempts',
+    );
+    // 两批 × 3 次（1 次 + jsonRetries=2）
+    expect(attempts.length).toBe(6);
+    expect(attempts.every((row) => row.status === 'parse_error')).toBe(true);
+    const batch = setupResult.db.get<{ usd: number; currency: string; input_tokens: number }>(
+      'SELECT usd, currency, input_tokens FROM llm_batches LIMIT 1',
+    );
+    expect(batch?.usd).toBeGreaterThan(0);
+    expect(batch?.currency).toBe('USD');
+    expect(batch?.input_tokens).toBe(360);
+  });
+
+  it('DeepSeek 自动峰谷价：无需手填单价即可显示 CNY 成本', async () => {
+    const setupResult = await setup({
+      formatProfile: 'object',
+      batchSize: 10,
+      model: 'deepseek-flash',
+      pricingMode: 'auto',
+    });
+    const fake = makeFakeFetch((call) => chatReply(JSON.stringify(suggestionsBody(call))));
+    const service = setupResult.service(fake.fetchImpl);
+    const result = await service.generate(setupResult.runId, { regenerate: true });
+    expect(result.failed).toBe(0);
+    expect(result.priced).toBe(true);
+    expect(result.currency).toBe('CNY');
+    expect(result.usd).toBeGreaterThan(0);
+    const batch = setupResult.db.get<{ currency: string; usd: number }>(
+      'SELECT currency, usd FROM llm_batches LIMIT 1',
+    );
+    expect(batch?.currency).toBe('CNY');
+    expect(batch?.usd).toBeGreaterThan(0);
+  });
+
+  it('retryFailed 只重跑失败批次并写入新的调用日志', async () => {
+    const setupResult = await setup({ formatProfile: 'object', batchSize: 10 });
+    let failing = true;
+    const fake = makeFakeFetch((call) =>
+      failing
+        ? chatReply('先分析一下，这不是 JSON')
+        : chatReply(JSON.stringify(suggestionsBody(call))),
+    );
+    const service = setupResult.service(fake.fetchImpl);
+    const first = await service.generate(setupResult.runId, { regenerate: true });
+    expect(first.failed).toBe(2);
+
+    failing = false;
+    const retried = await service.retryFailed(setupResult.runId, { regenerate: false });
+    expect(retried.attempted).toBe(2);
+    expect(retried.succeeded).toBe(2);
+    expect(retried.failed).toBe(0);
+    const statuses = setupResult.db.all<{ status: string }>(
+      'SELECT status FROM llm_batches WHERE run_id = ?',
+      [setupResult.runId],
+    );
+    expect(statuses.every((row) => row.status === 'succeeded')).toBe(true);
+    const attempts = setupResult.db.all<{ status: string }>(
+      'SELECT status FROM llm_attempts WHERE status = ?',
+      ['ok'],
+    );
+    expect(attempts.length).toBe(2);
   });
 });

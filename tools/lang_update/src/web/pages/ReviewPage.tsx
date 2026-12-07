@@ -9,7 +9,9 @@ import type {
   ReviewEntryDto,
   RunDetailDto,
 } from '../../shared/domain';
+import { formatMoney } from '../../shared/money';
 import { apiGet, apiPost, errorText } from '../api/client';
+import { AttemptDrawer } from '../components/AttemptDrawer';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EntryDrawer } from '../components/EntryDrawer';
 import { ProgressBar } from '../components/ProgressBar';
@@ -47,6 +49,7 @@ export function ReviewPage() {
   const [bulkResult, setBulkResult] = useState<BulkAcceptResponse | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [batchRetryBusy, setBatchRetryBusy] = useState<string | null>(null);
+  const [attemptBatch, setAttemptBatch] = useState<{ id: string; key: string } | null>(null);
 
   useEffect(() => {
     setPage(1);
@@ -90,6 +93,22 @@ export function ReviewPage() {
       setJobId(result.jobId);
     } catch (error) {
       setNotice({ tone: 'error', text: errorText(error) });
+    }
+  };
+
+  const retryFailed = async (): Promise<void> => {
+    setBatchRetryBusy('all');
+    setNotice(null);
+    try {
+      const result = await apiPost<JobAcceptedResponse>(
+        `/api/runs/${runId}/batches/retry-failed`,
+        { regenerate: false },
+      );
+      setJobId(result.jobId);
+    } catch (error) {
+      setNotice({ tone: 'error', text: errorText(error) });
+    } finally {
+      setBatchRetryBusy(null);
     }
   };
 
@@ -269,8 +288,13 @@ export function ReviewPage() {
                 </span>
                 <span className="chip">
                   tokens {generateResult.tokens.input} in / {generateResult.tokens.output} out
+                  {generateResult.tokens.cacheHit > 0
+                    ? `（缓存命中 ${generateResult.tokens.cacheHit}）`
+                    : ''}
                 </span>
-                <span className="chip">${generateResult.usd.toFixed(4)}</span>
+                <span className={generateResult.usd === null ? 'chip chip-warn' : 'chip'}>
+                  {formatMoney(generateResult.usd, generateResult.currency)}
+                </span>
               </div>
             )}
           </div>
@@ -283,10 +307,22 @@ export function ReviewPage() {
             <span className="chip">预算跳过 {batchSummary.skippedBudget}</span>
             <span className="chip">缓存 {batchSummary.cached}</span>
             <span className="chip">
-              {batchSummary.priced
-                ? `$${batchSummary.usd.toFixed(4)}`
-                : `tokens ${batchSummary.inputTokens}/${batchSummary.outputTokens}`}
+              tokens {batchSummary.inputTokens}/{batchSummary.outputTokens}
+              {batchSummary.cacheHitTokens > 0 ? `（缓存 ${batchSummary.cacheHitTokens}）` : ''}
             </span>
+            <span className={batchSummary.usd === null ? 'chip chip-warn' : 'chip'}>
+              {formatMoney(batchSummary.usd, batchSummary.currency)}
+            </span>
+            {batchSummary.failed > 0 && (
+              <button
+                type="button"
+                className="btn btn-small"
+                disabled={batchRetryBusy !== null || stream.job?.status === 'running'}
+                onClick={() => void retryFailed()}
+              >
+                {batchRetryBusy === 'all' ? '启动中…' : `重跑全部失败批（${batchSummary.failed}）`}
+              </button>
+            )}
           </div>
         )}
         {(batches.data?.items.length ?? 0) > 0 && (
@@ -318,21 +354,31 @@ export function ReviewPage() {
                         {batch.apiStyle}/{batch.formatMode}
                       </td>
                       <td className="small">
-                        {batch.usd === null ? '未计价' : `$${batch.usd.toFixed(4)}`}
+                        {formatMoney(batch.usd, batch.currency)}
                         <div className="muted">
                           {batch.inputTokens ?? 0}/{batch.outputTokens ?? 0}
+                          {batch.cacheHitTokens ? `（缓存 ${batch.cacheHitTokens}）` : ''}
                         </div>
                       </td>
                       <td className="small">{batch.error ? `${batch.error.code}：${batch.error.message}` : '—'}</td>
                       <td>
-                        <button
-                          type="button"
-                          className="btn btn-small"
-                          disabled={batchRetryBusy !== null || stream.job?.status === 'running'}
-                          onClick={() => void retryBatch(batch.id)}
-                        >
-                          重跑
-                        </button>
+                        <div className="row gap-small">
+                          <button
+                            type="button"
+                            className="btn btn-small"
+                            onClick={() => setAttemptBatch({ id: batch.id, key: batch.batchKey })}
+                          >
+                            调用日志
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-small"
+                            disabled={batchRetryBusy !== null || stream.job?.status === 'running'}
+                            onClick={() => void retryBatch(batch.id)}
+                          >
+                            重跑
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -527,6 +573,15 @@ export function ReviewPage() {
             .catch(() => undefined);
         }}
       />
+
+      {attemptBatch && (
+        <AttemptDrawer
+          runId={runId}
+          batchId={attemptBatch.id}
+          batchKey={attemptBatch.key}
+          onClose={() => setAttemptBatch(null)}
+        />
+      )}
 
       <ConfirmDialog
         open={bulkOpen}

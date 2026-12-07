@@ -626,6 +626,15 @@ export interface LlmCapabilityDto {
   tested: string[];
 }
 
+export interface LlmAutoPricingDto {
+  label: string;
+  currency: 'CNY' | 'USD';
+  period: 'peak' | 'off_peak';
+  cacheHitPerM: number;
+  cacheMissPerM: number;
+  outputPerM: number;
+}
+
 export interface LlmSettingsDto {
   baseUrl: string;
   model: string;
@@ -637,9 +646,15 @@ export interface LlmSettingsDto {
   roundBudgetUsd: number;
   usdPerMInput: number;
   usdPerMOutput: number;
+  pricingMode: 'auto' | 'custom';
+  currency: 'CNY' | 'USD';
+  autoPricing: LlmAutoPricingDto | null;
   promptVersion: string;
   formatProfile: 'auto' | 'responses' | 'chat' | 'object';
+  thinking: 'auto' | 'enabled' | 'disabled';
   timeoutMs: number;
+  networkRetries: number;
+  jsonRetries: number;
   capabilities: LlmCapabilityDto[];
 }
 
@@ -666,11 +681,43 @@ export interface LlmBatchDto {
   cached: boolean;
   inputTokens: number | null;
   outputTokens: number | null;
+  cacheHitTokens: number | null;
+  cacheMissTokens: number | null;
   usd: number | null;
+  currency: string | null;
   error: { code: string; message: string } | null;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
+}
+
+export interface LlmAttemptDto {
+  id: string;
+  batchId: string;
+  attemptNo: number;
+  apiStyle: 'chat' | 'responses';
+  formatMode: 'json_schema' | 'json_object' | 'none';
+  status:
+    | 'ok'
+    | 'parse_error'
+    | 'schema_error'
+    | 'http_error'
+    | 'network_error'
+    | 'timeout';
+  httpStatus: number | null;
+  model: string;
+  request: unknown;
+  responseText: string | null;
+  error: { code: string; message: string; details?: unknown } | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheHitTokens: number | null;
+  cacheMissTokens: number | null;
+  cost: number | null;
+  currency: string | null;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
 }
 
 export interface LlmBatchesResponse {
@@ -684,7 +731,10 @@ export interface LlmBatchesResponse {
     cached: number;
     inputTokens: number;
     outputTokens: number;
-    usd: number;
+    cacheHitTokens: number;
+    cacheMissTokens: number;
+    usd: number | null;
+    currency: string | null;
     priced: boolean;
   };
 }
@@ -696,8 +746,10 @@ export interface GenerateResultDto {
   cached: number;
   apiStyle: 'chat' | 'responses' | 'none';
   formatMode: 'json_schema' | 'json_object' | 'none';
-  tokens: { input: number; output: number };
-  usd: number;
+  tokens: { input: number; output: number; cacheHit: number; cacheMiss: number };
+  usd: number | null;
+  currency: string | null;
+  priced: boolean;
   budgetExceeded: boolean;
   unsupportedFormats: number;
 }

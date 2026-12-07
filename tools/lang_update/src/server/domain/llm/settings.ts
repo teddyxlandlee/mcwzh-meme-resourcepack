@@ -8,6 +8,7 @@ import {
 } from '../../lib/settings';
 import { listCapabilities } from './capabilities';
 import type { LlmFormatProfile } from './provider';
+import { autoPriceFor, type Currency } from './pricing';
 
 export interface LlmRuntimeConfig {
   baseUrl: string;
@@ -20,14 +21,23 @@ export interface LlmRuntimeConfig {
   roundBudgetUsd: number;
   usdPerMInput: number;
   usdPerMOutput: number;
+  pricingMode: 'auto' | 'custom';
+  currency: Currency;
   promptVersion: string;
   formatProfile: LlmFormatProfile;
+  thinking: 'auto' | 'enabled' | 'disabled';
   timeoutMs: number;
+  networkRetries: number;
+  jsonRetries: number;
   /** 计价未配置时只统计 tokens、不拦预算。 */
   priced: boolean;
 }
 
 const FORMAT_PROFILES: readonly LlmFormatProfile[] = ['auto', 'responses', 'chat', 'object'];
+
+function thinkingMode(raw: string | null): 'auto' | 'enabled' | 'disabled' {
+  return raw === 'enabled' || raw === 'auto' ? raw : 'disabled';
+}
 
 function formatProfile(raw: string | null): LlmFormatProfile {
   return FORMAT_PROFILES.includes(raw as LlmFormatProfile)
@@ -49,9 +59,12 @@ export function readLlmConfig(db: Database): LlmRuntimeConfig {
   const apiKey = resolveApiKey(db);
   const usdPerMInput = getSettingNumber(db, 'llm.usdPerMInput', 0);
   const usdPerMOutput = getSettingNumber(db, 'llm.usdPerMOutput', 0);
+  const pricingMode = getSetting(db, 'llm.pricingMode') === 'custom' ? 'custom' : 'auto';
+  const currency: Currency = getSetting(db, 'llm.currency') === 'USD' ? 'USD' : 'CNY';
+  const model = (getSetting(db, 'llm.model') ?? '').trim();
   return {
     baseUrl: (getSetting(db, 'llm.baseUrl') ?? '').trim().replace(/\/+$/, ''),
-    model: (getSetting(db, 'llm.model') ?? '').trim(),
+    model,
     apiKey: apiKey.value,
     apiKeySource: apiKey.source,
     temperature: getSettingNumber(db, 'llm.temperature', 0.3),
@@ -60,10 +73,18 @@ export function readLlmConfig(db: Database): LlmRuntimeConfig {
     roundBudgetUsd: Math.max(0, getSettingNumber(db, 'llm.roundBudgetUsd', 1)),
     usdPerMInput,
     usdPerMOutput,
+    pricingMode,
+    currency,
     promptVersion: getSetting(db, 'llm.promptVersion') || 'memify-v1',
     formatProfile: formatProfile(getSetting(db, 'llm.formatProfile')),
+    thinking: thinkingMode(getSetting(db, 'llm.thinking')),
     timeoutMs: Math.max(1000, Math.trunc(getSettingNumber(db, 'llm.timeoutMs', 120_000))),
-    priced: usdPerMInput > 0 || usdPerMOutput > 0,
+    networkRetries: Math.max(0, Math.trunc(getSettingNumber(db, 'llm.networkRetries', 2))),
+    jsonRetries: Math.max(0, Math.trunc(getSettingNumber(db, 'llm.jsonRetries', 2))),
+    priced:
+      pricingMode === 'auto'
+        ? autoPriceFor(model) !== null
+        : usdPerMInput > 0 || usdPerMOutput > 0,
   };
 }
 
@@ -82,9 +103,14 @@ export interface LlmSettingsPatch {
   roundBudgetUsd?: number;
   usdPerMInput?: number;
   usdPerMOutput?: number;
+  pricingMode?: 'auto' | 'custom';
+  currency?: Currency;
   promptVersion?: string;
   formatProfile?: LlmFormatProfile;
+  thinking?: 'auto' | 'enabled' | 'disabled';
   timeoutMs?: number;
+  networkRetries?: number;
+  jsonRetries?: number;
 }
 
 export function applyLlmSettingsPatch(db: Database, patch: LlmSettingsPatch): void {
@@ -103,8 +129,13 @@ export function applyLlmSettingsPatch(db: Database, patch: LlmSettingsPatch): vo
   }
   if (patch.usdPerMInput !== undefined) entries['llm.usdPerMInput'] = String(patch.usdPerMInput);
   if (patch.usdPerMOutput !== undefined) entries['llm.usdPerMOutput'] = String(patch.usdPerMOutput);
+  if (patch.pricingMode !== undefined) entries['llm.pricingMode'] = patch.pricingMode;
+  if (patch.currency !== undefined) entries['llm.currency'] = patch.currency;
+  if (patch.networkRetries !== undefined) entries['llm.networkRetries'] = String(patch.networkRetries);
+  if (patch.jsonRetries !== undefined) entries['llm.jsonRetries'] = String(patch.jsonRetries);
   if (patch.promptVersion !== undefined) entries['llm.promptVersion'] = patch.promptVersion;
   if (patch.formatProfile !== undefined) entries['llm.formatProfile'] = patch.formatProfile;
+  if (patch.thinking !== undefined) entries['llm.thinking'] = patch.thinking;
   if (patch.timeoutMs !== undefined) entries['llm.timeoutMs'] = String(patch.timeoutMs);
   if (Object.keys(entries).length > 0) setSettingMany(db, entries);
 }
@@ -122,6 +153,7 @@ export function invalidateCapabilitiesForSettingsChange(
 
 export function llmSettingsDto(db: Database): LlmSettingsDto {
   const config = readLlmConfig(db);
+  const auto = config.pricingMode === 'auto' ? autoPriceFor(config.model) : null;
   return {
     baseUrl: config.baseUrl,
     model: config.model,
@@ -133,9 +165,24 @@ export function llmSettingsDto(db: Database): LlmSettingsDto {
     roundBudgetUsd: config.roundBudgetUsd,
     usdPerMInput: config.usdPerMInput,
     usdPerMOutput: config.usdPerMOutput,
+    pricingMode: config.pricingMode,
+    currency: config.currency,
+    autoPricing: auto
+      ? {
+          label: auto.label,
+          currency: auto.currency,
+          period: auto.period,
+          cacheHitPerM: auto.cacheHitPerM,
+          cacheMissPerM: auto.cacheMissPerM,
+          outputPerM: auto.outputPerM,
+        }
+      : null,
     promptVersion: config.promptVersion,
     formatProfile: config.formatProfile,
+    thinking: config.thinking,
     timeoutMs: config.timeoutMs,
+    networkRetries: config.networkRetries,
+    jsonRetries: config.jsonRetries,
     capabilities: listCapabilities(db),
   };
 }

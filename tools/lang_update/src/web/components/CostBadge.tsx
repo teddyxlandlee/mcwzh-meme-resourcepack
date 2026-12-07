@@ -1,21 +1,23 @@
+import { formatMoney } from '../../shared/money';
+
 export function CostBadge({
-  usd,
+  amount,
+  currency,
   tokens,
   cached,
-  priced = true,
 }: {
-  usd: number | null;
-  tokens?: { input: number; output: number } | null;
+  amount: number | null;
+  currency: string | null;
+  tokens?: { input: number; output: number; cacheHit?: number } | null;
   cached?: boolean;
-  priced?: boolean;
 }) {
-  const usdText =
-    usd === null || !priced ? '未配置计价' : `$${usd.toFixed(4)}`;
-  const tokenText = tokens ? `${tokens.input} in / ${tokens.output} out` : null;
+  const tokenText = tokens
+    ? `${tokens.input} in / ${tokens.output} out${tokens.cacheHit ? `（缓存 ${tokens.cacheHit}）` : ''}`
+    : null;
   return (
     <span className={cached ? 'chip chip-ok' : 'chip'} title={tokenText ?? undefined}>
       {cached ? '缓存命中 · ' : ''}
-      {usdText}
+      {formatMoney(amount, currency)}
       {tokenText ? ` · ${tokenText}` : ''}
     </span>
   );
